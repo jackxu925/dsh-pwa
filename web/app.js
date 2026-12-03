@@ -5929,6 +5929,9 @@ Mux.handlers.follow = (v, meta) => {
   const s = sess(meta.sessionId)
   if (v.type === 'snapshot') {
     // 与旧 loadHistory 相同的重建逻辑；重连/重开流时同样走这里
+    // 首次快照＝打开会话，必须落到最新；已加载会话再取快照（断连重连/reloadCurrent）
+    // 沿用 s.follow：用户在底部就继续钉底，上滑读历史就把重建锚点对回原位。
+    const wasLoaded = s.loaded
     const pend = s.items.filter((i) => i.kind === 'user' && i.pending)
     s.items = []
     s.callArgs = new Map()
@@ -5946,7 +5949,7 @@ Mux.handlers.follow = (v, meta) => {
     s.oldestSeq = records.length ? (records[0].event || records[0]).seq : null
     applyProjection(s, v.projections && v.projections.values)
     s.loaded = true
-    if (S.current === s.id) renderChat(s, true)
+    if (S.current === s.id) renderChat(s, !wasLoaded)
     renderListSoon()
     if (s._resolveLoad) { const r = s._resolveLoad; s._resolveLoad = null; r() }
   } else if (v.type === 'projection') {
