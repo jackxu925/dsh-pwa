@@ -9663,7 +9663,18 @@ buildShell()
    注意：不要在启动时无条件钉像素高度 —— iOS 独立 PWA 首屏的 vv 值不可靠，
    会把整个页面压短、底部留出大片黑边。 */
 let keyboardLikelyOpen = false
+let viewportFullH = 0       // 见过的最大可视高度：键盘把 innerHeight 一起改矮时仍能判断「弹起了」
+let viewportPinned = null   // 当前钉住的 {top,height}：几何没变就不重复写样式
+let viewportSyncGen = 0     // 焦点后补读的代次：换焦点/再次点按会作废旧定时器
+let viewportSettleTimer = 0
 const EDITABLE_FOCUS_SEL = '.input-box, .new-input, .q-edit-box, .auth-input, input, textarea, [contenteditable]'
+/* 当前持有焦点的可编辑控件；焦点在两个输入框之间切换、或没有焦点时返回 null。 */
+function activeEditable() {
+  const el = document.activeElement
+  if (!el || el === document.body || el === document.documentElement) return null
+  if (!el.closest) return null
+  return el.closest(EDITABLE_FOCUS_SEL) ? el : null
+}
 /* 焦点输入框的可视区校正：iOS 只保证「页面级」滚动，不会替 #app 这种固定布局里的
    内层滚动容器自动补位——新会话页的 #new-input 在 .scroll 里，键盘一压下来，
    输入框下缘（以及新输入的行）就落在键盘后面，只能手动上滑。这里只把被盖住的
@@ -9697,33 +9708,92 @@ if (window.visualViewport) {
   const app = $('#app')
   const applyVV = () => {
     const vv = window.visualViewport
+    if (!app || !vv || !(vv.height > 0)) return
+    if (vv.height > viewportFullH) viewportFullH = vv.height
+    // 基线用「见过的最大可视高度」而不是当前 innerHeight：某些内核弹键盘时 innerHeight
+    // 会一起变矮（Android 的 resizes-content），拿它做减数会把键盘态误判成「没弹起」，
+    // 输入框就留在键盘后面。取最大值在两种内核上都是「键盘弹起」的正确判据。
+    const fullH = Math.max(viewportFullH, window.innerHeight || 0)
     // iOS 开键盘时会先把 layout 视口上推（offsetTop）去够底部输入框。
     // 只钉 height=vv.height 不管 offsetTop：应用与可视区域错位，表现就是「整页被顶上去、上方全空白」。
     // 正确做法：应用精确覆盖可视视口（top=offsetTop、height=vv.height）——
     // 导航栏钉在屏幕顶，对话区压缩，输入框正好落在键盘上沿，即「只顶一部分」。
-    if (keyboardLikelyOpen && vv.height < window.innerHeight - 120) {
-      app.style.top = Math.round(vv.offsetTop) + 'px'
-      app.style.height = Math.round(vv.height) + 'px'
+    const pinned = !!activeEditable() && keyboardLikelyOpen && vv.height < fullH - 120
+    if (pinned) {
+      const top = Math.round(vv.offsetTop), height = Math.round(vv.height)
+      if (!viewportPinned || viewportPinned.top !== top || viewportPinned.height !== height) {
+        app.style.top = top + 'px'
+        app.style.height = height + 'px'
+        viewportPinned = { top, height }
+      }
       // 钉高之后再补位：键盘高度变了，原本「看得见」的输入框可能已落到键盘下面
       revealFocusedEditable()
-    } else {
+    } else if (viewportPinned) {
+      viewportPinned = null
       app.style.top = ''
       app.style.height = ''
     }
   }
-  window.visualViewport.addEventListener('resize', applyVV)
+  /* 键盘弹起是一段动画，visualViewport 的最后一帧 resize/scroll 在部分 iOS 版本上会迟到
+     甚至丢（Safari 标签页里实测过整段没有事件）。拿到焦点后按几档延时重读一次当前几何，
+     别只等那一个事件；iOS 把键盘收起但焦点没丢时再点同一个输入框也不会再发 focusin，
+     所以重复点按、回前台、转屏都走同一条补读。 */
+  const syncViewportAfterFocus = () => {
+    const gen = ++viewportSyncGen
+    for (const delay of [0, 80, 220, 480, 800]) {
+      setTimeout(() => { if (gen === viewportSyncGen) applyVV() }, delay)
+    }
+  }
+  window.visualViewport.addEventListener('resize', () => {
+    if (activeEditable()) keyboardLikelyOpen = true
+    applyVV()
+    // 最后一帧事件之后可能还有一次布局落定（键盘收起/可视区平移）：补一帧，别停在中间态
+    clearTimeout(viewportSettleTimer)
+    viewportSettleTimer = setTimeout(applyVV, 250)
+  })
   // iOS 键盘弹起/收起时还可能只平移可视视口（offsetTop 变化、没有 resize）：
   // 不跟这帧同步 top，应用会比可视区偏下一截，输入框重新被键盘盖住
-  window.visualViewport.addEventListener('scroll', applyVV)
+  window.visualViewport.addEventListener('scroll', () => {
+    if (activeEditable()) keyboardLikelyOpen = true
+    applyVV()
+  })
+  // 桌面窗口缩放 / 安卓布局视口随键盘变化时也会走这里；最多把应用钉到当前可视区，几何不冲突。
+  window.addEventListener('resize', () => { applyVV() })
   // 只在输入框聚焦（键盘弹起）时才钉高度：独立 PWA 首屏 vv 值不可靠
   document.addEventListener('focusin', (e) => {
     if (e.target.closest && e.target.closest(EDITABLE_FOCUS_SEL)) {
       keyboardLikelyOpen = true
       applyVV()
       revealFocusedEditable()
+      syncViewportAfterFocus()
     }
   })
-  document.addEventListener('focusout', () => { keyboardLikelyOpen = false; applyVV() })
+  // 焦点在两个输入框之间切换时 focusout 先于 focusin 到达：先让这一轮焦点变化落定，
+  // 确认真的没有输入框持有焦点才复原外观，否则会闪一帧未钉住态（键盘看起来盖住输入框）
+  document.addEventListener('focusout', () => {
+    setTimeout(() => {
+      if (activeEditable()) { keyboardLikelyOpen = true; applyVV(); return }
+      keyboardLikelyOpen = false
+      applyVV()
+    }, 0)
+  })
+  // 已经持有焦点时再点同一个输入框不会再发 focusin：补一档同步，覆盖
+  // 「键盘收起但焦点没丢 → 再点输入框」这种只有点击、没有焦点事件的路径。
+  document.addEventListener('pointerdown', (e) => {
+    if (!e.target || !e.target.closest || !e.target.closest(EDITABLE_FOCUS_SEL)) return
+    keyboardLikelyOpen = true
+    syncViewportAfterFocus()
+  }, { passive: true })
+  // 回前台：iOS 可能把键盘留/收起而页面收不到完整的 vv 事件；补读一次当前几何
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return
+    if (activeEditable()) keyboardLikelyOpen = true
+    applyVV()
+    syncViewportAfterFocus()
+  })
+  // bfcache 恢复 / 转屏同样可能跳过视口事件
+  window.addEventListener('pageshow', () => { applyVV(); syncViewportAfterFocus() })
+  window.addEventListener('orientationchange', () => { applyVV(); syncViewportAfterFocus() })
   // 输入过程中输入框会长高（新会话首条消息没有高度上限）：每输入一次补一次位，
   // 保证正在写的那一行不滑到键盘后面。已完整可见时 revealFocusedEditable 是空操作。
   document.addEventListener('input', (e) => {

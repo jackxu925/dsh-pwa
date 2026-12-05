@@ -274,3 +274,9 @@
 | # | 问题 | 修法 | 状态 |
 |---|------|------|------|
 | 168 | 用户反馈：在对话里翻到靠上的位置时 DSH 断连，重连后视口被直接拖到最下面，得重新往上翻；明确要求断连不改变用户当前正在看的位置 | 根因：`Mux.handlers.follow` 的 `snapshot` 分支（断连重连、回前台、`reloadCurrent` 都会重取快照）无条件 `renderChat(s, true)` 强制钉底，绕过 `renderChat` 已有的「跟随意图 + 元素级锚点」保护（AUDIT #100）。修：首次快照（打开会话，`s.loaded === false`）仍强制落到最新；已加载会话再取快照改为 `renderChat(s, false)`，沿用 `s.follow`——用户本来在底部就继续吸底，上滑读历史时按「视野顶部那条内容 + 它距视口顶的距离」原样对回，断连期间新增的消息只在下方累积成「↓ 新消息」提示。实测真实 `web/app.js` + stub 宿主（合成 34/42 条会话），390×844 浅色：断连瞬间位置不动；重连前（`origin/main` @ `25344bf`）视口从第 8 轮跳到第 17 轮（底部），修复后仍停在原消息（偏移 1px）；原本在底部时重连仍吸底；从列表重开会话仍落最新；断连期间新增 4 条消息保持阅读位置并出现「↓」；断连中继续滚动、稍后重连也停到最后阅读位置；零 pageerror；`node --check web/app.js`、`node test/smoke.mjs` 通过。对照证据 `docs/evidence/keep-scroll-reconnect-2026-12/` | ✅ |
+
+## 第十四轮（2026-12-05 · 键盘事件丢失时输入框仍被遮住）
+
+| # | 问题 | 修法 | 状态 |
+|---|------|------|------|
+| 169 | 用户反馈（iPhone 真机，PWA v1.22.3）：「有时候点输入框，那个输入框并没有被键盘给拱起来，反而是被键盘给遮住了，导致我没办法看到输入框的内容」 | 根因：键盘钉高只由 `focusin` + 单次 `visualViewport` resize/scroll 驱动。iOS WebKit 上最后一帧视口事件会迟到甚至丢（Safari 标签页有整段无事件的实测记录；回前台时键盘已在、页面同样收不到事件），而 iOS 收起键盘常保留焦点，再点同一个输入框不会再发 `focusin`——两条路都没有第二次读取当前几何的机会，`#app` 停在未钉住态，composer 落到键盘后面。修：①判定基线改为「见过的最大可视高度」与 `innerHeight` 取大（内核把 `innerHeight` 一起压矮时仍能判出键盘态）；②焦点后按 0/80/220/480/800ms 补读当前 `visualViewport` 几何，视口事件后再补 250ms 落定读一次；③用 `document.activeElement` 判断真有输入框持有焦点，`focusout` 延后一拍再复原（输入框之间切换不闪未钉住态）；④重复点按、`pointerdown`、回前台都走同一条补读；⑤几何没变不重复写 `#app` 内联 top/height。实测（Chromium 390×844 / DPR2 / dark + 替身 `visualViewport` + 标注键盘浮层 + stub 宿主）：末帧事件丢失场景 Before `#app` 0–844、composer 794–844 落在键盘上沿 508 之后，After `#app` 0–508、composer 458–508、输入框 465–504；回前台无事件场景同样修复为 458–508；正常键盘开/合、提问卡自定义回答框 reveal（406–446）、新会话首条输入框（328–418）、展开编辑器（输入 79–452）、失焦复原均无回退，零 pageerror；`node --check web/app.js`、`node test/smoke.mjs` 通过。真机 iPhone 仍需用户点几下确认；对照证据见 `docs/evidence/keyboard-cover-2026-12/` |
