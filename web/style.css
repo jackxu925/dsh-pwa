@@ -1215,16 +1215,38 @@ html.light .q-handle { background:rgba(240,242,246,.8); color:#4b5563; }
 .ts-route .ri { width:22px; height:22px; border-radius:7px; background:var(--accent-soft); color:var(--info); display:flex; align-items:center; justify-content:center; font-size:10px; font-weight:700; flex:none; }
 html.light .stat-pill { background:rgba(15,23,42,.04); }
 
-.quote-strip { display:none; gap:7px; overflow-x:auto; padding:7px 12px 2px; scrollbar-width:none; }
-.quote-strip.show { display:flex; }
-.quote-strip::-webkit-scrollbar { display:none; }
-.qt-chip { flex:none; display:flex; align-items:center; gap:6px; max-width:230px; padding:6px 10px; border-radius:11px; background:var(--bg-card); border:1px solid rgba(59,130,246,.35); cursor:pointer; font-family:var(--font); }
-.qt-chip:active { background:var(--bg-card-2); }
-.qt-chip .qi { flex:none; min-width:18px; height:18px; border-radius:6px; background:var(--accent-soft); color:var(--info); font-size:9.5px; font-weight:700; display:flex; align-items:center; justify-content:center; padding:0 3px; }
-.qt-chip .qx { font-size:11px; color:var(--text-2); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.qt-chip .nd { flex:none; width:6px; height:6px; border-radius:50%; background:var(--orange); }
-.qt-chip .rm { flex:none; border:none; background:none; color:var(--text-3); font-size:13px; padding:2px 3px; cursor:pointer; min-width:20px; min-height:20px; }
-.qt-chip .rm:active { color:var(--red); }
+.quote-strip { display:none; padding:7px 12px 2px; }
+.quote-strip.show { display:block; }
+/* 引用总览条：只显示条数/原文总字数，点按定位第一条；不再铺横向 chips */
+.quote-sum { width:100%; display:flex; align-items:center; gap:9px; padding:8px 10px; border-radius:12px; background:var(--bg-card); border:1px solid rgba(59,130,246,.35); font-family:var(--font); text-align:left; cursor:pointer; }
+.quote-sum:active { background:var(--bg-card-2); }
+.quote-sum .qs-ic { flex:none; width:22px; height:22px; border-radius:7px; background:var(--accent-soft); color:var(--info); display:flex; align-items:center; justify-content:center; }
+.quote-sum .qs-ic svg { width:13px; height:13px; display:block; }
+.quote-sum .qs-main { flex:1; min-width:0; display:flex; flex-direction:column; gap:1px; }
+.quote-sum .qs-main b { font-size:12px; font-weight:700; color:var(--text); }
+.quote-sum .qs-main small { font-size:10.5px; color:var(--text-3); }
+.quote-sum .qs-go { flex:none; font-size:11px; font-weight:600; color:var(--info); }
+.quote-sum.warn { border-color:rgba(255,159,10,.45); }
+.quote-sum.warn .qs-ic { background:rgba(255,159,10,.16); color:var(--orange); }
+.quote-sum.warn .qs-main small { color:var(--orange); }
+html.light .quote-sum .qs-ic { color:#2563eb; }
+/* 原文高亮 + 编号气泡（气泡数字由 data-n 生成，不写文本节点，避免打乱文本偏移） */
+mark.qhl { background:rgba(255,196,0,.22); color:inherit; border-radius:3px; padding:1px 0; box-shadow:inset 0 -1.5px 0 rgba(255,193,7,.5); box-decoration-break:clone; -webkit-box-decoration-break:clone; }
+.msg.user mark.qhl { background:rgba(255,255,255,.22); box-shadow:inset 0 -1.5px 0 rgba(255,255,255,.82); }
+html.light mark.qhl { background:rgba(255,196,0,.38); }
+html.light .msg.user mark.qhl { background:rgba(255,255,255,.3); }
+.qbdg { position:relative; display:inline-flex; align-items:center; justify-content:center; width:17px; height:17px; margin:0 2px 0 3px; padding:0; border:none; border-radius:50%; background:var(--accent); color:#fff; font-family:var(--font); font-size:9.5px; font-weight:700; line-height:1; vertical-align:2px; cursor:pointer; }
+.qbdg::before { content:''; position:absolute; inset:-6px; border-radius:50%; }
+.qbdg-tool::before { inset:-2px; }
+.qbdg::after { content:attr(data-n); }
+.qbdg:active { transform:scale(.92); }
+.qbdg-flash { animation:qbdgflash 1.1s ease-out; }
+@keyframes qbdgflash { 0%,40% { box-shadow:0 0 0 4px rgba(59,130,246,.5); } 100% { box-shadow:0 0 0 0 rgba(59,130,246,0); } }
+.msg.user .qbdg { background:#fff; color:var(--accent); }
+html.light .msg.user .qbdg { color:#1d4ed8; }
+.qbdg-tool { margin-left:2px; }
+.tool-card.q-quoted { border-color:rgba(255,159,10,.5); }
+html.light .tool-card.q-quoted { border-color:rgba(217,119,6,.55); }
 /* 选区片段引用：鼠标环境的浮钮（贴着选区；触屏由 .qbar 宽条接管） */
 .qpill {
   position:absolute; z-index:30; left:0; top:0;
@@ -1279,17 +1301,29 @@ html.light .qbar { background:linear-gradient(180deg, rgba(59,130,246,.10), rgba
 .qbtns button { flex:1; border:none; border-radius:12px; padding:12px 0; font-size:14px; font-weight:650; font-family:var(--font); min-height:44px; }
 .qbtns .del { background:rgba(255,69,58,.12); color:var(--red); }
 .qbtns .ok { background:var(--accent); color:#fff; }
-/* 气泡内的引用块 */
+/* 气泡内的引用块：<=2 条保持行内；>2 条由 .qsum 折叠，正文先露出来 */
+.bubble .qsum { width:100%; display:flex; align-items:center; gap:6px; padding:6px 8px; margin-bottom:6px; border:none; border-radius:9px; background:rgba(59,130,246,.13); color:var(--info); font-family:var(--font); font-size:12px; font-weight:600; text-align:left; cursor:pointer; }
+.bubble .qsum .qsum-ic { width:12px; height:12px; flex:none; display:flex; }
+.bubble .qsum .qsum-ic svg { width:12px; height:12px; display:block; }
+.bubble .qsum .qsum-tx { flex:1; min-width:0; }
+.bubble .qsum .qsum-chev { flex:none; color:var(--text-3); font-size:11px; }
+.msg.user .bubble .qsum { background:rgba(255,255,255,.16); color:#fff; }
+.msg.user .bubble .qsum .qsum-chev { color:rgba(255,255,255,.7); }
+html.light .bubble .qsum { background:rgba(37,99,235,.08); color:#1d4ed8; }
 .bubble .qblk { border-left:2.5px solid rgba(148,163,184,.55); padding-left:8px; margin-bottom:6px; font-size:12.5px; white-space:pre-wrap; word-break:break-word; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+.bubble .qblk.open { display:block; -webkit-line-clamp:unset; overflow:visible; }
 .msg.user .bubble .qblk { border-color:rgba(255,255,255,.55); opacity:.92; }
 .msg.bot .bubble .qblk { color:var(--text-2); }
+.bubble .qblk-toggle { display:block; margin:-2px 0 7px 8px; padding:2px 0; border:none; background:none; color:var(--info); font-family:var(--font); font-size:11px; cursor:pointer; }
+.msg.user .bubble .qblk-toggle { color:#dbeafe; }
 .bubble .qnote { border-left:2.5px solid var(--orange); padding-left:8px; margin-bottom:6px; font-size:12.5px; }
 .msg.user .bubble .qnote { color:#ffe3bd; }
 .msg.bot .bubble .qnote { color:var(--orange); }
 .bubble .qbody { white-space:pre-wrap; word-break:break-word; }
 .meta-ico.sys-q { width:22px; height:22px; opacity:.65; }
-html.light .qt-chip .qi { color:#2563eb; }
 html.light .bubble .qblk { border-color:rgba(71,85,105,.5); }
+html.light .bubble .qblk-toggle { color:#2563eb; }
+html.light .msg.user .bubble .qblk-toggle { color:#dbeafe; }
 
 /* 分叉确认小弹条 */
 .fork-pop { position:fixed; z-index:90; display:flex; gap:2px; background:rgba(29,35,49,.97); border:1px solid var(--line); border-radius:13px; padding:5px; box-shadow:0 10px 28px rgba(0,0,0,.55); animation:popin .16s var(--ease-out); }
