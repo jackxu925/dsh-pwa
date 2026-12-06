@@ -5330,7 +5330,11 @@ async function refreshPreview(s, asOf) {
   s._tailFetching = false
 }
 /* 运行中卡片的第二块：按本轮 turn 在尾部事件里找最新一条有字的 assistant/message，
-   找不到就是「正在思考」；只在列表页可见时按活动事件节流批量拉。 */
+   找不到就是「正在思考」；列表页可见时持续批量拉。
+   宿主只在「用户发言」时发 api-session/activity，Agent 执行中的 assistant/工具事件
+   不走这条通知——只靠活动事件的话，首页卡片会在整轮里停在旧文字/思考态。因此首屏和
+   活动事件之后自己按 ~3s 轮询，长工具调用、等审批期间首页也能一直看到最新进展。 */
+const RUNNING_PREVIEW_POLL_MS = 3000
 let runningPreviewTimer = null
 let runningPreviewBusy = false
 function supportsRunningPreview() {
@@ -5342,19 +5346,28 @@ function supportsRunningPreview() {
 function scheduleRunningPreviews(delay) {
   if (runningPreviewTimer) return
   if (!supportsRunningPreview()) return
-  runningPreviewTimer = setTimeout(() => {
+  if (S.connState !== 'online') return   // 断线时由 loadBase 的 15s 恢复循环兜底，别用 3s 轮询打满
+  runningPreviewTimer = setTimeout(async () => {
     runningPreviewTimer = null
-    refreshRunningPreviews()
+    const running = await refreshRunningPreviews()
+    // 还有跑着的会话就续下一拍；-1 表示上一拍还在路上，同样续拍（timer 本身去重）。
+    if (running !== 0 && S.connState === 'online' && supportsRunningPreview()) scheduleRunningPreviews(RUNNING_PREVIEW_POLL_MS)
   }, delay || 2500)
 }
+/* 返回仍在运行的列表会话数（0＝没有/已离线；-1＝这一拍被在途请求让路）。
+   调用方据此决定是否续轮询。 */
 async function refreshRunningPreviews() {
-  if (runningPreviewBusy || !supportsRunningPreview()) return
+  if (!supportsRunningPreview()) return 0
+  if (S.connState !== 'online') return 0
+  if (runningPreviewBusy) return -1
   runningPreviewBusy = true
+  let running = 0
   try {
     const list = await rpc('session/list', { _request: { limit: 40 } })
     const jobs = []
     for (const item of list.items || []) {
       if (!item.running || item.origin === 'subagent') continue
+      running++
       if (S.current === item.sessionId) continue
       const s = S.sessions.get(item.sessionId)
       if (!s) continue
@@ -5366,8 +5379,9 @@ async function refreshRunningPreviews() {
       jobs.push(fetchLivePreview(s, asOf))
     }
     if (jobs.length) await Promise.allSettled(jobs)
-  } catch (e) { /* 下一轮活动事件再试 */ }
-  runningPreviewBusy = false
+  } catch (e) { return -1 }   // 瞬时失败：下一拍再试；不把「还在跑」误判成结束
+  finally { runningPreviewBusy = false }
+  return running
 }
 async function fetchLivePreview(s, asOf) {
   if (!s || s._liveFetching || !asOf || !s.turnOpen) return
@@ -5387,11 +5401,15 @@ async function fetchLivePreview(s, asOf) {
       if (raw.trim()) { text = previewText(raw); break }
     }
     if (S.current === s.id || !s.running) return
+    // 用户正按住卡片预览 / 开着卡片 ⋯ 菜单 / 内联改名：别在交互层下面重建列表。
+    // 先不落 _liveAsOf，下一拍轮询会再取一次，等交互结束再更新卡片。
+    if (Peek.active || cardMenuState.sid || inlineRename) return
+    const changed = s.livePreview !== text
     s.livePreview = text
     s._liveAsOf = asOf
-    renderListSoon()
-  } catch (e) { /* 下一轮活动事件再试 */ }
-  s._liveFetching = false
+    if (changed) renderListSoon()   // 轮询每 3s 一次，文字没变就别重绘列表
+  } catch (e) { /* 下一拍再试 */ }
+  finally { s._liveFetching = false }   // 上面的交互守卫会提前 return，别把 in-flight 标记留在 true
 }
 async function loadBase() {
   try {
@@ -5414,7 +5432,7 @@ async function loadBase() {
       if (s.subagent) continue
       // 后台跑完了 / 上一条还是提问文本：补拉尾部把预览换成回答（会话正开着的不用，fold 会实时换）
       if (S.current !== item.sessionId && !s.running && s.asOfSeq > 0 && (wasRunning || prevDirtyGet().has(item.sessionId))) refreshPreview(s, s.asOfSeq)
-      // 运行中：首屏先取一次本轮助手文字；后续由活动事件节流刷新
+      // 运行中：首屏先取一次本轮助手文字；之后由持续轮询/活动事件刷新
       if (S.current !== item.sessionId && s.running && s.asOfSeq > 0 && s.turn != null && s.turnOpen) fetchLivePreview(s, s.asOfSeq)
     }
     linkChildModes()
@@ -7584,6 +7602,8 @@ function route() {
   S.current = null
   showView('list')
   renderList()
+  // 从会话/新建页回到首页：立即补一拍，别等 3s 后的轮询（也不依赖下一条活动事件）
+  if (S.listLoaded) scheduleRunningPreviews(400)
 }
 
 /* ================= 手势：右滑返回 / sheet 下拽关闭 ================= */
