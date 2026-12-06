@@ -264,8 +264,8 @@ const DIAG_APP = (() => {
   try {
     const src = document.currentScript && document.currentScript.src
     const m = src && /[?&]v=([\w.-]+)/.exec(src)
-    return m ? m[1] : '1.22.3'
-  } catch (e) { return '1.22.3' }
+    return m ? m[1] : '1.23.0'
+  } catch (e) { return '1.23.0' }
 })()
 const Diag = {
   sid: (() => {
@@ -690,17 +690,24 @@ function parseRelayText(text, senderId) {
 }
 function applyChildIdentity(s, sub) {
   const mode = sub && sub.mode ? sub.mode : null
-  if (mode && s.subagentMode !== mode) {
-    s.subagentMode = mode
-    if (S.current === s.id) refreshChatChrome(s)
-  }
+  const modeChanged = !!(mode && s.subagentMode !== mode)
+  if (modeChanged) s.subagentMode = mode
+  const labelChanged = !!(sub && typeof sub.label === 'string' && s.agentLabel !== sub.label)
   if (sub && typeof sub.label === 'string') s.agentLabel = sub.label
+  if (S.current === s.id) {
+    if (modeChanged) refreshChatChrome(s)
+    else if (labelChanged) {
+      const t = $('#chat-title'); if (t) t.textContent = chatTitleOf(s)
+      refreshFamilyBandForCurrent()
+    }
+  } else if (modeChanged || labelChanged) refreshFamilyBandForCurrent()
 }
 function applyTeam(s, team) {
   const next = team && Array.isArray(team.members) ? team : null
   if (JSON.stringify(next) === JSON.stringify(s.team)) return
   s.team = next
   if (S.current === s.id) refreshChatChrome(s)
+  else refreshFamilyBandForCurrent()   // 当前会话可能是这个 Lead 的子会话：成员名/状态在同级格上
   if (teamSheetRoot === s.id) renderTeamSheet()
   renderListSoon()
 }
@@ -717,6 +724,7 @@ function applyCatalog(s, cat) {
     if (!c.agentLabel && entry.label) c.agentLabel = entry.label
   }
   if (S.current === s.id) refreshChatChrome(s)
+  else refreshFamilyBandForCurrent()   // 当前会话可能是这些子会话之一：同级列表变了
   if (kidsSheetSession === s.id) renderKidsSheet()
   renderListSoon()
 }
@@ -1986,8 +1994,6 @@ function renderChat(s, forceScroll) {
     sc.appendChild(itemNode(s, item))
   }
   renderChatPending(s, sc)
-  const kidsCard = subkidsCard(s)
-  if (kidsCard) sc.appendChild(kidsCard)
   reapplyFlash(s, sc)   // 跳转高亮跨重建续命
   syncLivePill(s)   // 运行中的轮：实时统计 pill（挂在刚刷出来的节点上）
   if (anchor) restoreAnchor(sc, anchor)
@@ -4528,6 +4534,7 @@ function applyListValues(s, values) {
     // 列表刷新拿到新标题时，若正开着该会话，同步顶栏（否则分叉后 loadBase 先到、投影去重，
     // header 会一直卡在 openSession 那一刻读到的"新会话"）
     if (changed && S.current === s.id) { const t = $('#chat-title'); if (t) t.textContent = chatTitleOf(s) }
+    if (changed && S.current !== s.id) refreshFamilyBandForCurrent()
   }
   if (values.permissions && (typeof values.permissions.currentValue === 'string' || Array.isArray(values.permissions.options))) {
     s.permissions = { ...(s.permissions || {}), ...values.permissions }
@@ -4645,25 +4652,228 @@ function renderTeamBand(s) {
   band.setAttribute('aria-label', '打开团队面板：' + st.total + ' 名成员，' + st.running + ' 运行中')
   band.onclick = () => { vibrate(8); openTeamSheet(s) }
 }
-function renderLineage(s) {
-  const lin = $('#chat-lineage')
-  if (!lin) return
-  if (!s.subagent) { lin.style.display = 'none'; return }
-  lin.style.display = ''
-  const parent = s.parentSessionId ? (S.sessions.get(s.parentSessionId) || sess(s.parentSessionId)) : null
-  const parentBtn = $('#lineage-parent')
-  parentBtn.textContent = parent ? chatTitleOf(parent) : '上级会话'
-  parentBtn.onclick = () => { if (!s.parentSessionId) return; vibrate(8); location.hash = '#/s/' + s.parentSessionId }
-  $('#lineage-name').textContent = chatTitleOf(s)
+/* ---- 相关会话谱系条：上级 / 同级 / 下级 ----
+ * 子会话以前只在 ⋯ 菜单里给一个入口、或进子会话后在谱系条上开二级单。
+ * 这里把整条直接家族（上级 + 同级 + 直接子会话）常驻在会话页顶部：
+ * 每一格都带当前状态（运行中 / 待处理 / 只读 / 上级离线 / 空闲…），点按就地切换。
+ * Agent 团队成员的入口由团队条承载；普通会话没有团队条时，团队成员也会出现在这里。
+ * 仍保留谱系单（“全部”）给长名字、外部任务和更深层级。 */
+let familyRenderedFor = null
+
+function familyKidsOf(s) {
+  const cat = Array.isArray(s.agentCatalog) ? s.agentCatalog.filter((e) => e && e.id) : []
+  // 团队成员的完整谱系已经在团队条/团队面里；避免同一批成员在两条上各铺一遍。
+  // 子会话本身即使有团队也放进谱系条——团队条只挂在 Lead 会话上。
+  if (s.subagent || !hasTeamView(s)) return cat
+  const teamIds = new Set(teamOf(s).members.map((m) => m.id))
+  return cat.filter((e) => !teamIds.has(e.id))
+}
+function familyMemberOf(s) {
+  if (!s) return null
+  const root = teamRootOf(s)
+  const team = root && teamOf(root)
+  return (team && team.members.find((m) => m.id === s.id)) || null
+}
+/* 每一格只回答一个问题：现在能看什么、能不能继续。
+ * 顺序即优先级：还没创建/创建失败 > 有审批/提问 > 正在跑 > 不可继续 > 空闲。 */
+function familyStateOf(s) {
+  if (!s) return { kind: 'unknown', label: '未加载' }
+  const m = familyMemberOf(s)
+  if (m && m.phase === 'provisioning') return { kind: 'prov', label: '启动中' }
+  if (m && m.phase === 'failed') return { kind: 'fail', label: '失败' }
+  if (hasPending(s)) return { kind: 'pend', label: '待处理' }
+  if (s.running) return { kind: 'run', label: '运行中' }
   const mode = subagentModeOf(s)
-  const chip = $('#lineage-mode')
-  chip.textContent = subagentModeLabel(mode)
-  chip.classList.toggle('warn', mode === 'one-shot' || mode === 'unknown')
-  const kidsBtn = $('#kids-btn')
-  const n = Array.isArray(s.agentCatalog) ? s.agentCatalog.length : 0
-  kidsBtn.style.display = n ? '' : 'none'
-  kidsBtn.textContent = n + ' 个子会话'
-  kidsBtn.onclick = () => { vibrate(8); openKidsSheet(s) }
+  if (mode === 'one-shot') return { kind: 'ro', label: '只读' }
+  if (mode === 'external') return { kind: 'ext', label: '外部' }
+  if (mode === 'unknown') return { kind: 'warn', label: '未知' }
+  if (mode === 'continuable') {
+    const p = s.parentSessionId ? S.sessions.get(s.parentSessionId) : null
+    if (p && p.agentAvailable === false) return { kind: 'warn', label: '上级离线' }
+  }
+  return { kind: 'idle', label: '空闲' }
+}
+/* 上级单独钉在左边：滚动同级/下级时不会把「母对话」滚出屏幕 */
+function familyParentOf(s) {
+  if (!s.subagent || !s.parentSessionId) return null
+  return { kind: 'parent', session: S.sessions.get(s.parentSessionId) || null, parentId: s.parentSessionId }
+}
+function familyItemsOf(s) {
+  const parent = familyParentOf(s)
+  const parentId = parent && (parent.session ? parent.session.id : parent.parentId)
+  const out = []
+  const seen = new Set([s.id])
+  // 父会话页：标题栏已经写着「我」，横滑区只放子会话，把宽度让给真正要看的下一层。
+  // 子会话页：当前格留在横滑区第一格，和同级并排，才能看出「我在哪」。
+  if (parent) out.push({ kind: 'current', session: s })
+  if (parent) {
+    if (parentId) seen.add(parentId)
+    const cat = parent.session && Array.isArray(parent.session.agentCatalog) ? parent.session.agentCatalog : []
+    for (const entry of cat) {
+      if (!entry || !entry.id || seen.has(entry.id)) continue
+      seen.add(entry.id)
+      out.push({ kind: 'sibling', session: S.sessions.get(entry.id) || null, entry, parentId })
+    }
+  }
+  for (const entry of familyKidsOf(s)) {
+    if (!entry || !entry.id || seen.has(entry.id)) continue
+    seen.add(entry.id)
+    out.push({ kind: 'child', session: S.sessions.get(entry.id) || null, entry, parentId: s.id })
+  }
+  return out
+}
+function familySig(s, parent, items) {
+  const one = (it) => {
+    const ss = it.session
+    const id = (ss && ss.id) || (it.entry && it.entry.id) || ''
+    const st = ss ? familyStateOf(ss) : { kind: 'unknown', label: '未加载' }
+    const name = ss ? chatTitleOf(ss) : ((it.entry && it.entry.label) || '')
+    return it.kind + '~' + id + '~' + name + '~' + st.kind + '~' + st.label
+  }
+  // 「全部 N」的数量/文案变化也要触发重画（例如团队新增成员但不进横滑区）
+  const own = Array.isArray(s.agentCatalog) ? s.agentCatalog.filter((e) => e && e.id).length : 0
+  const allMode = !parent && !hasTeamView(s) ? 'kids' : 'all'
+  return (parent ? one(parent) + '||' : '') + items.map(one).join('|') + '||' + own + ':' + allMode
+}
+function familyItemNode(it, idx) {
+  const ss = it.session
+  const isCur = it.kind === 'current'
+  const isParent = it.kind === 'parent'
+  let name = ss ? chatTitleOf(ss) : ((it.entry && it.entry.label) || (isParent ? '上级会话' : '子会话'))
+  if (isParent && (!ss || !ss.title || !String(ss.title).trim())) name = '上级会话'
+  const st = ss ? familyStateOf(ss) : { kind: 'unknown', label: '未加载' }
+  const mode = (ss && subagentModeOf(ss)) || (it.entry && it.entry.mode) || null
+  const external = mode === 'external'
+  const node = isCur || external ? el('div', 'fam-item' + (isCur ? ' current' : ' disabled')) : el('button', 'fam-item')
+  if (isParent) node.classList.add('parent')
+  if (!isCur && !external) node.type = 'button'
+  node.dataset.famKey = it.kind + ':' + ((ss && ss.id) || (it.entry && it.entry.id) || '')
+  const av = el('span', 'fam-avwrap')
+  av.appendChild(avNode(name, 24, isParent ? 'l' : isCur ? 'r' : TEAM_TONES[1 + (idx % 3)]))
+  const rel = isParent ? 'up' : it.kind === 'child' ? 'down' : null
+  if (rel) {
+    const badge = el('span', 'fam-rel ' + rel)
+    badge.appendChild(icon(rel === 'up' ? 'arrowUp' : 'arrowDown', 8))
+    av.appendChild(badge)
+  }
+  const mid = el('span', 'fam-mid')
+  const nm = el('b', null, name)
+  nm.title = name
+  mid.appendChild(nm)
+  const state = el('span', 'fam-state ' + st.kind)
+  state.appendChild(el('i', 'fam-dot'))
+  const label = isCur ? '这里 · ' + st.label : isParent ? '上级 · ' + st.label : st.label
+  state.appendChild(el('span', null, label))
+  mid.appendChild(state)
+  node.append(av, mid)
+  if (isCur) {
+    node.setAttribute('role', 'link')
+    node.setAttribute('aria-current', 'page')
+    node.setAttribute('aria-label', '当前会话：' + name + '，' + st.label)
+  } else {
+    if (external) { node.setAttribute('role', 'link'); node.setAttribute('aria-disabled', 'true') }
+    node.setAttribute('aria-label', external
+      ? '外部任务：' + name + '，不能在手机端打开'
+      : (isParent ? '打开上级会话：' : '打开子会话：') + name + '，' + st.label)
+  }
+  if (!isCur && !external) {
+    node.onclick = () => {
+      vibrate(8)
+      if (isParent) {
+        const pid = (ss && ss.id) || it.parentId
+        if (pid && pid !== S.current) location.hash = '#/s/' + pid
+        return
+      }
+      const id = (ss && ss.id) || (it.entry && it.entry.id)
+      if (!id || id === S.current) return
+      openChildChat(id, it.parentId, mode, (it.entry && it.entry.label) || (ss && ss.agentLabel))
+    }
+  }
+  return node
+}
+/* 横滑边缘让位：只有确实还有内容时才在对应一侧渐隐，滚到尽头就撤掉，避免最后一格发灰 */
+function updateFamilyFade(scroll) {
+  if (!scroll) return
+  const view = scroll.parentElement
+  if (!view) return
+  const max = scroll.scrollWidth - scroll.clientWidth
+  view.classList.toggle('can-left', scroll.scrollLeft > 2)
+  view.classList.toggle('can-right', scroll.scrollLeft < max - 2)
+}
+function renderFamilyBand(s) {
+  const band = $('#fam-band')
+  if (!band) return
+  if (!s || S.current !== s.id) {
+    band.style.display = 'none'
+    familyRenderedFor = null
+    return
+  }
+  const parent = familyParentOf(s)
+  const items = familyItemsOf(s)
+  // 没有上级、也没有子会话时不占一条高度
+  if (!parent && !items.length) {
+    band.style.display = 'none'
+    s._famSig = ''
+    familyRenderedFor = null
+    return
+  }
+  const sig = familySig(s, parent, items)
+  if (familyRenderedFor === s.id && s._famSig === sig) { band.style.display = ''; return }
+  const parentSlot = $('#fam-parent')
+  const scroll = $('#fam-scroll')
+  const all = $('#fam-all')
+  if (!scroll || !parentSlot) return
+  const prevScroll = scroll.scrollLeft
+  const active = document.activeElement
+  const activeKey = active && band.contains(active) ? active.dataset.famKey : null
+  parentSlot.textContent = ''
+  if (parent) parentSlot.appendChild(familyItemNode(parent, 0))
+  scroll.textContent = ''
+  items.forEach((it, i) => scroll.appendChild(familyItemNode(it, i)))
+  const own = Array.isArray(s.agentCatalog) ? s.agentCatalog.filter((e) => e && e.id).length : 0
+  if (all) {
+    all.style.display = own ? '' : 'none'
+    all.textContent = ''
+    if (own) {
+      // 普通父会话页直接写「子会话」点明这一条的身份；子会话页/团队页写「全部」避免和「下级」混淆
+      all.appendChild(el('span', null, !parent && !hasTeamView(s) ? '子会话' : '全部'))
+      all.appendChild(el('b', null, String(own)))
+      all.setAttribute('aria-label', '查看全部 ' + own + ' 个子会话')
+      all.onclick = () => { vibrate(8); openKidsSheet(s) }
+    }
+  }
+  band.style.display = ''
+  const switched = familyRenderedFor !== s.id
+  familyRenderedFor = s.id
+  s._famSig = sig
+  if (activeKey) {
+    const q = window.CSS && CSS.escape ? CSS.escape(activeKey) : activeKey
+    const again = band.querySelector('[data-fam-key="' + q + '"]')
+    if (again && again.focus) again.focus({ preventScroll: true })
+  }
+  if (switched) {
+    // 当前会话永远是横向列表的第一格（上级单独钉住），切会话不需要抢横滑位置
+    scroll.scrollLeft = 0
+  } else scroll.scrollLeft = prevScroll
+  if (!scroll._famScrollBound) {
+    scroll._famScrollBound = true
+    scroll.addEventListener('scroll', () => updateFamilyFade(scroll), { passive: true })
+  }
+  requestAnimationFrame(() => updateFamilyFade(scroll))
+  // 冷启动深链进子会话时，父目录可能还没落地：补读一次父投影，同级随之出现
+  if (s.subagent && s.parentSessionId) {
+    const p = S.sessions.get(s.parentSessionId)
+    if (p && !Array.isArray(p.agentCatalog) && !p._famCatalogTried) {
+      p._famCatalogTried = true
+      refreshSessionProjections(p)
+    }
+  }
+}
+/* 状态/标题/投影的实时更新最终都汇到这一条：只有当前会话的谱系条需要重画 */
+function refreshFamilyBandForCurrent() {
+  if (!S.current) return
+  const cur = S.sessions.get(S.current)
+  if (cur) renderFamilyBand(cur)
 }
 function renderReadonlyComposer(s) {
   const box = $('#ro-composer')
@@ -4940,7 +5150,10 @@ function childNameOf(parent, entry) {
 function childMetaOf(entry) {
   const child = S.sessions.get(entry.id)
   if (!child) return subagentModeLabel(entry.mode) + ' · 未加载'
-  const bits = [subagentModeLabel(subagentModeOf(child) || entry.mode), child.running ? '运行中' : '空闲']
+  const st = familyStateOf(child)
+  // 谱系单和顶部相关会话条用同一套状态词；常规 running/idle 保持原来的短文案
+  const attention = st.kind === 'pend' || st.kind === 'prov' || st.kind === 'fail' || st.kind === 'warn'
+  const bits = [subagentModeLabel(subagentModeOf(child) || entry.mode), attention ? st.label : (child.running ? '运行中' : '空闲')]
   const n = Array.isArray(child.agentCatalog) ? child.agentCatalog.length : 0
   if (n) bits.push(n + ' 个下级')
   return bits.join(' · ')
@@ -4981,7 +5194,7 @@ function renderKidsSheet() {
   }
   if (cat.length) body.appendChild(tree)
   else body.appendChild(el('div', 'kids-empty', '这个会话没有下级子会话。'))
-  body.appendChild(el('p', 'team-note', '子会话（sub-agent）是某个会话派生出的执行会话；Agent 团队则是 Lead + 队友共享任务板，两者不是一回事。普通会话列表不铺开子会话；一次性子会话只能查看历史，不能继续输入。'))
+  body.appendChild(el('p', 'team-note', '子会话（sub-agent）是某个会话派生出的执行会话；Agent 团队则是 Lead + 队友共享任务板，两者不是一回事。普通会话列表不铺开子会话；会话页顶部的相关会话条可直接切换，一次性子会话只能查看历史，不能继续输入。'))
 }
 function openChildChat(id, parentId, mode, label) {
   if (!id) return
@@ -4991,43 +5204,6 @@ function openChildChat(id, parentId, mode, label) {
   vibrate(8)
   if (S.current === id) return
   location.hash = '#/s/' + id
-}
-/* 成员会话底部：直接下级子会话的迷你卡（完整谱系在谱系单里） */
-function subkidsCard(s) {
-  if (!s.subagent) return null
-  const cat = (Array.isArray(s.agentCatalog) ? s.agentCatalog : []).filter((e) => e && e.id && e.mode !== 'external')
-  if (!cat.length) return null
-  const card = el('div', 'subkids-card')
-  const head = el('div', 'subkids-head')
-  head.appendChild(el('span', null, chatTitleOf(s) + ' 的子会话'))
-  head.appendChild(el('span', 'mini-chip', String(cat.length)))
-  card.appendChild(head)
-  for (const entry of cat.slice(0, 3)) {
-    const row = el('button', 'subkid')
-    row.type = 'button'
-    const child = S.sessions.get(entry.id)
-    row.appendChild(el('span', 'subkid-av', avInitial(childNameOf(s, entry))))
-    const mid = el('span', 'subkid-mid')
-    mid.appendChild(el('b', null, childNameOf(s, entry)))
-    mid.appendChild(el('small', null, childMetaOf(entry)))
-    row.appendChild(mid)
-    row.appendChild(el('span', 'mini-chip', entry.mode === 'one-shot' ? '只读' : ''))
-    row.onclick = () => openChildChat(entry.id, s.id, entry.mode, entry.label)
-    card.appendChild(row)
-  }
-  if (cat.length > 3) {
-    const all = el('button', 'subkid')
-    all.type = 'button'
-    all.appendChild(el('span', 'subkid-av', '+' + (cat.length - 3)))
-    const mid = el('span', 'subkid-mid')
-    mid.appendChild(el('b', null, '查看全部 ' + cat.length + ' 个子会话'))
-    mid.appendChild(el('small', null, '按谱系展开'))
-    all.appendChild(mid)
-    all.appendChild(icon('chev', 12))
-    all.onclick = () => openKidsSheet(s)
-    card.appendChild(all)
-  }
-  return card
 }
 function goChatBack() {
   const s = S.current ? S.sessions.get(S.current) : null
@@ -5232,9 +5408,10 @@ async function loadBase() {
     setConn('online', 'list_ok')
     renderList()
     scheduleRunningPreviews(900)
-    // 冷启动直接开子会话/团队会话时，父目录与成员名可能比会话本身晚落地：补刷一次标题/谱系
+    // 冷启动直接开子会话/团队会话/有子会话的父会话时，父目录与成员名可能比会话本身晚落地：
+    // 补刷一次标题/谱系，让相关会话条的状态和名字跟上最新 list
     const cur = S.current && S.sessions.get(S.current)
-    if (cur && (cur.subagent || hasTeamView(cur))) {
+    if (cur && (cur.subagent || hasTeamView(cur) || (Array.isArray(cur.agentCatalog) && cur.agentCatalog.length))) {
       const t = $('#chat-title'); if (t && S.current === cur.id) t.textContent = chatTitleOf(cur)
       refreshChatChrome(cur)
     }
@@ -5736,6 +5913,7 @@ function applyProjection(s, values) {
     s.title = values.title
     renderListSoon()
     if (S.current === s.id) { const t = $('#chat-title'); if (t) t.textContent = chatTitleOf(s) }
+    else refreshFamilyBandForCurrent()
   }
   if (values.permissions && (typeof values.permissions.currentValue === 'string' || Array.isArray(values.permissions.options))) {
     s.permissions = { ...(s.permissions || {}), ...values.permissions }
@@ -5842,7 +6020,7 @@ Mux.handlers.events = (v) => {
           // 正在看的会话被（其它端）删除：提示并退回列表，避免留下僵尸聊天页
           toast('该会话已被删除', true)
           location.hash = '#/'
-        }
+        } else refreshFamilyBandForCurrent()
         break
       }
       case 'api-session/status': {
@@ -5868,6 +6046,8 @@ Mux.handlers.events = (v) => {
         const root = teamRootOf(s)
         if (S.current && root && S.current === root.id) { renderTeamBand(root); if (teamSheetRoot === root.id) renderTeamSheet() }
         else if (teamSheetRoot && root && teamSheetRoot === root.id) renderTeamSheet()
+        // 子会话自己的 running 变化不冒泡到父会话，但父/同级的谱系条要立刻换状态
+        refreshFamilyBandForCurrent()
         // 后台跑完了：列表预览还停在提问文本上——立即补拉尾部换成回答（asOfSeq 可能滞后，不带上限）
         if (wasRunning && !s.running && S.current !== s.id && !s.subagent) refreshPreview(s, 0)
         if (s.running && !s.subagent) scheduleRunningPreviews(900)
@@ -5901,6 +6081,7 @@ Mux.handlers.events = (v) => {
       // 已经在该会话里：卡片就在眼前，toast 不带跳转（也不再压住卡片按钮）
       toast('⚠️ ' + (req.toolName || '工具') + ' 等待审批' + (S.current === s.id ? '' : ' — 点按查看'), S.current === s.id ? undefined : { sessionId: s.id })
       if (S.current === s.id) renderChat(s, true)
+      refreshFamilyBandForCurrent()
       refreshBadges(); renderList()
     } else if (v.event === 'user-questions/request') {
       const req = v.request || {}
@@ -5909,6 +6090,7 @@ Mux.handlers.events = (v) => {
       vibrate([80, 60, 80])
       toast('🤔 Agent 有一个问题' + (S.current === s.id ? '' : ' — 点按查看'), S.current === s.id ? undefined : { sessionId: s.id })
       if (S.current === s.id) renderChat(s, true)
+      refreshFamilyBandForCurrent()
       refreshBadges(); renderList()
     }
     return
@@ -5921,6 +6103,7 @@ Mux.handlers.events = (v) => {
       const q = s.questions.get(v.eventId)
       if (q && !q.outcome) { q.outcome = 'cancelled'; if (S.current === s.id) rerenderQuestion(s, q) }
     }
+    refreshFamilyBandForCurrent()
     refreshBadges(); renderList()
   }
 }
@@ -6053,6 +6236,9 @@ async function openSession(id, force) {
 
   $('#chat-title').textContent = chatTitleOf(s)
   showView('chat')
+  // 进会话时先把顶部两条关系条切到目标会话，避免加载历史的空窗里还挂着上一个会话的团队/子会话
+  renderTeamBand(s)
+  renderFamilyBand(s)
   s._newBelow = false
   closeQDrawer()
   hideNewMsgPill()
@@ -6224,7 +6410,9 @@ function refreshChatChrome(s) {
       ensureRunDurTimer()
     } else if (s.subagent) {
       const parent = s.parentSessionId ? (S.sessions.get(s.parentSessionId) || sess(s.parentSessionId)) : null
-      sub.textContent = (parent ? chatTitleOf(parent) : '上级会话') + ' · 成员子会话'
+      const mode = subagentModeOf(s)
+      const kind = mode === 'one-shot' ? '一次性子会话' : mode === 'continuable' ? '可继续子会话' : mode === 'external' ? '外部子会话' : '成员子会话'
+      sub.textContent = (parent ? chatTitleOf(parent) : '上级会话') + ' · ' + kind
     } else sub.textContent = s.cwd || ''
   }
   updateCtxBar(s)
@@ -6234,7 +6422,7 @@ function refreshChatChrome(s) {
   renderQuoteStrip()
   renderQueueStrip(s)
   renderTeamBand(s)
-  renderLineage(s)
+  renderFamilyBand(s)
   renderReadonlyComposer(s)
   syncVoiceSurface(s)   // 语音模式表层的显隐跟随会话开关与只读态
   // 输入框 placeholder 明示发送模式（运行中按设置排队/插话；长按发送反向；朗读模式注明会念出来）
@@ -8054,19 +8242,8 @@ function renderSheet(s) {
       menuRow(talk, { icon: 'team', name: '团队', value: teamSt.total + ' 名成员 · ' + teamSt.running + ' 运行中', onClick: () => { closeSheet(); openTeamSheet(s) } })
     }
   }
-  // 普通会话也能看到自己派生的子会话；团队成员的目录已经由「团队」面板覆盖，
-  // 只有 Lead 还派生了非队友的一次性子会话时才补一行，避免重复入口。
-  if (Array.isArray(s.agentCatalog) && s.agentCatalog.length) {
-    const teamIds = new Set(hasTeamView(s) ? teamOf(s).members.map((m) => m.id) : [])
-    const hasOtherChild = s.agentCatalog.some((entry) => entry && entry.id && !teamIds.has(entry.id))
-    if (!hasTeamView(s) || hasOtherChild) {
-      menuRow(talk, {
-        icon: 'robot', name: '子会话', value: s.agentCatalog.length + ' 个',
-        desc: 'sub-agent · 不是 Agent 团队',
-        onClick: () => { closeSheet(); openKidsSheet(s) },
-      })
-    }
-  }
+  // 子会话入口不再藏在 ⋯ 里：会话页顶部的相关会话条直接展示并可切换。
+  // 团队成员的入口仍由团队条/团队面承载。
   if (!s.subagent) {
     menuRow(talk, { icon: 'brain', name: '模型', value: modelLabel(s), onClick: () => openModelPanel(s) })
     const perms = s.permissions
@@ -8154,7 +8331,7 @@ function renderSheet(s) {
     },
   })
   }
-  c.appendChild(el('div', 'ms-foot', 'DSH PWA · v1.19.3'))
+  c.appendChild(el('div', 'ms-foot', 'DSH PWA · v1.23.0'))
 }
 /* 重命名：⋯ → 会话 → 重命名，就地编辑保存 */
 function openRenamePanel(s) {
@@ -9036,17 +9213,15 @@ function buildShell() {
       <div class="ctx-bar" aria-hidden="true"><div class="ctx-fill" id="ctx-fill"></div></div>
     </div></div>
     <button class="team-band" id="team-band" type="button" aria-label="打开团队面板" style="display:none"></button>
-    <div class="lineage" id="chat-lineage" style="display:none">
-      <div class="lineage-crumbs">
-        <button class="lin-parent" id="lineage-parent" type="button"></button>
-        <span class="lin-sep" aria-hidden="true">›</span>
-        <b id="lineage-name"></b>
+    <nav class="fam-band" id="fam-band" aria-label="相关会话：上级、同级与子会话" style="display:none">
+      <div class="fam-parent" id="fam-parent"></div>
+      <div class="fam-viewport" id="fam-viewport">
+        <div class="fam-scroll" id="fam-scroll"></div>
+        <span class="fam-fade left" aria-hidden="true"></span>
+        <span class="fam-fade right" aria-hidden="true"></span>
       </div>
-      <div class="lineage-meta">
-        <span class="mode-chip" id="lineage-mode"></span>
-        <button class="kids-btn" id="kids-btn" type="button" style="display:none"></button>
-      </div>
-    </div>
+      <button class="fam-all" id="fam-all" type="button" style="display:none"></button>
+    </nav>
     <div class="task-bar" id="task-bar" role="button" tabindex="0" aria-label="任务清单" style="display:none">
       <span class="tb-ic" id="tb-ic"></span>
       <span class="tb-cur" id="tb-cur"></span>
