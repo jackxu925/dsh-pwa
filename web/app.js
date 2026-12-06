@@ -1327,6 +1327,8 @@ function toolSummary(item) {
 }
 function toolNode(item) {
   const card = el('div', 'tool-card')
+  const qk = quoteKeyOf(item)
+  if (qk) card.dataset.qk = qk
   const head = el('div', 'tool-head')
   head.setAttribute('role', 'button')
   head.setAttribute('tabindex', '0')
@@ -1345,7 +1347,7 @@ function toolNode(item) {
   tq.type = 'button'
   tq.setAttribute('aria-label', '引用这次调用（命令+输出）')
   tq.innerHTML = ICONS.quote
-  tq.onclick = (e) => { e.stopPropagation(); quoteNow(S.current, '工具·' + (item.name || '调用'), toolQuoteText(item)) }
+  tq.onclick = (e) => { e.stopPropagation(); quoteNow(S.current, '工具·' + (item.name || '调用'), toolQuoteText(item), { kind: 'tool', key: quoteKeyOf(item) }) }
   head.appendChild(tq)
   head.append(state, chev)
   const body = el('div', 'tool-body')
@@ -2010,21 +2012,41 @@ function renderListSoon() {
   if (listTimer) return
   listTimer = setTimeout(() => { listTimer = null; renderList() }, 300)
 }
-/* ================= 任意内容引用（方案 A 增强：每条内容下方常驻 ❝ 图标，点即引用） ================= */
-const quoteDrafts = new Map()   // sessionId → [{label, text, note}]
+/* ================= 任意内容引用（原文高亮 + 编号气泡） ================= */
+/* 引用不只是拼进提示词：被引用的原文要能看见、能管理。选中片段后记下消息 key +
+   文本偏移；聊天区重建后把片段重新包成 <mark>，旁边挂一个带序号的小气泡。点气泡
+   打开原来的注解面板，改注解/删除都走同一条数据。 */
+const MAX_QUOTES = 12
+const QUOTE_WARN_CHARS = 8000
+const quoteDrafts = new Map()   // sessionId → [{id, label, text, note, anchor}]
 const quotesOf = (sid) => { if (!quoteDrafts.has(sid)) quoteDrafts.set(sid, []); return quoteDrafts.get(sid) }
-function addQuote(sid, label, text) {
+let quoteSeq = 0
+const quoteChars = (arr) => arr.reduce((n, q) => n + String(q.text || '').length, 0)
+const quoteHasNote = (q) => !!(q.note && q.note.trim())
+function sameQuoteAnchor(a, b) {
+  if (!a || !b) return false
+  if (a.kind !== b.kind || a.key !== b.key) return false
+  if (a.kind === 'range') return a.sel === b.sel && a.exact === b.exact && a.occurrence === b.occurrence
+  if (a.kind === 'message') return a.sel === b.sel
+  return true   // 'tool'：同一次工具调用只留一条
+}
+function addQuote(sid, label, text, anchor) {
   const arr = quotesOf(sid)
-  if (arr.length >= 6) { toast('最多同时引用 6 条', true); return -1 }
-  arr.push({ label, text: String(text || '').trim(), note: '' })
+  const clean = String(text || '').trim()
+  // 同一条原文不重复加；用户再点一次 ❝ 就把已有的那条打开
+  const dup = arr.findIndex((q) => anchor ? sameQuoteAnchor(q.anchor, anchor) : (!q.anchor && q.label === label && q.text === clean))
+  if (dup >= 0) return dup
+  if (arr.length >= MAX_QUOTES) { toast('最多同时引用 ' + MAX_QUOTES + ' 条', true); return -1 }
+  const before = quoteChars(arr)
+  arr.push({ id: ++quoteSeq, label, text: clean, note: '', anchor: anchor || null })
+  if (quoteChars(arr) > QUOTE_WARN_CHARS && before <= QUOTE_WARN_CHARS) toast('引用原文已较长，会占用较多上下文', false)
   vibrate(8)
   renderQuoteStrip()
   return arr.length - 1
 }
-/* ❝ 一键引用：加 chip 后立刻打开注解面板（用户点引用就是想写注解，不该再点一次 chip）。
-   必须在同一个用户手势里同步 focus，否则 iOS 不弹键盘。 */
-function quoteNow(sid, label, text) {
-  const i = addQuote(sid, label, text)
+/* ❝ 一键引用：加完立刻打开注解面板（点引用就是想写注解；iOS 要在同一个手势里同步 focus）。 */
+function quoteNow(sid, label, text, anchor) {
+  const i = addQuote(sid, label, text, anchor)
   if (i >= 0) openQuoteSheet(sid, i)
 }
 /* 工具调用的引用全文：命令 + 输出（超长截断） */
@@ -2073,30 +2095,190 @@ function parseQuotedMessage(text) {
   const body = lines.slice(i).join('\n').replace(/^\n+/, '')
   return { quotes, body }
 }
-/* 引用 chips 条（输入框上方） */
+/* 引用总览条（输入框上方）：只显示条数/原文总字数，点按定位第一条引用 */
 function renderQuoteStrip() {
   const strip = $('#quote-strip')
   if (!strip) return
   const arr = S.current ? quotesOf(S.current) : []
   strip.classList.toggle('show', arr.length > 0)
   strip.textContent = ''
-  arr.forEach((q, i) => {
-    const chip = el('button', 'qt-chip')
-    chip.type = 'button'
-    chip.setAttribute('aria-label', '引用 ' + q.label + '：点按加注解')
-    const ico = el('span', 'qi', q.label === '用户' ? '你' : q.label === '助手' ? 'AI' : q.label === '系统' ? 'Sys' : '⌘')
-    const tx = el('span', 'qx', q.label + ' · ' + q.text.split('\n')[0])
-    chip.append(ico, tx)
-    if (q.note && q.note.trim()) chip.appendChild(el('span', 'nd'))
-    const rm = el('button', 'rm', '✕')
-    rm.type = 'button'
-    rm.setAttribute('aria-label', '移除这条引用')
-    rm.onclick = (e) => { e.stopPropagation(); arr.splice(i, 1); renderQuoteStrip() }
-    chip.appendChild(rm)
-    chip.onclick = () => { vibrate(8); openQuoteSheet(S.current, i) }
-    strip.appendChild(chip)
-  })
+  if (arr.length) {
+    const total = quoteChars(arr)
+    const notes = arr.filter(quoteHasNote).length
+    const sum = el('button', 'quote-sum')
+    sum.type = 'button'
+    sum.setAttribute('aria-label', '引用 ' + arr.length + ' 条，点按定位到原文')
+    const ic = el('span', 'qs-ic'); ic.innerHTML = ICONS.quote
+    const main = el('span', 'qs-main')
+    main.appendChild(el('b', null, '引用 ' + arr.length + '/' + MAX_QUOTES + ' 条'))
+    const small = el('small')
+    small.textContent = '原文 ' + fmtNum(total) + ' 字' + (notes ? ' · ' + notes + ' 条注解' : '')
+    if (total > QUOTE_WARN_CHARS) { sum.classList.add('warn'); small.textContent += ' · 较长' }
+    main.appendChild(small)
+    sum.append(ic, main, el('span', 'qs-go', '定位'))
+    sum.onclick = () => { vibrate(8); jumpToFirstQuote() }
+    strip.appendChild(sum)
+  }
   syncSendButton()
+  refreshQuoteMarks()
+}
+function fmtNum(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',') }
+function quoteRootOf(key) {
+  const sc = chatScrollEl()
+  if (!sc || !key) return null
+  try { return sc.querySelector('[data-qk="' + CSS.escape(key) + '"]') } catch (e) { return null }
+}
+function jumpToFirstQuote() {
+  if (!S.current) return
+  const q = quotesOf(S.current)[0]
+  const root = q && q.anchor && quoteRootOf(q.anchor.key)
+  if (!root) { toast('引用的消息不在当前窗口，向上滚动可加载', true); return }
+  root.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  const badge = root.querySelector('.qbdg')
+  if (badge) {
+    badge.classList.remove('qbdg-flash')
+    void badge.offsetWidth
+    badge.classList.add('qbdg-flash')
+  }
+}
+/* 给原文画高亮 + 编号气泡（聊天区每次重建后重新调用；mark/气泡都不影响 textContent 偏移） */
+function quoteBadge(i, q) {
+  const b = el('button', 'qbdg')
+  b.type = 'button'
+  b.dataset.qid = String(q.id)
+  b.dataset.n = String(i + 1)
+  b.setAttribute('aria-label', '引用 ' + (i + 1) + '：查看或修改这条引用的注解')
+  b.onclick = (e) => {
+    e.preventDefault(); e.stopPropagation(); vibrate(8)
+    if (!S.current) return
+    const arr = quotesOf(S.current)
+    const at = arr.findIndex((x) => x.id === q.id)
+    if (at >= 0) openQuoteSheet(S.current, at)
+  }
+  return b
+}
+function addToolBadge(root, i, q) {
+  const head = root.querySelector('.tool-head') || root
+  if (head.querySelector('.qbdg[data-qid="' + q.id + '"]')) return
+  const badge = quoteBadge(i, q)
+  badge.classList.add('qbdg-tool')
+  head.appendChild(badge)
+}
+function highlightQuoteRange(box, anchor, q, i, inlineBadge) {
+  const text = box.textContent
+  let start = anchor.start
+  let end = anchor.end
+  if (!(Number.isInteger(start) && Number.isInteger(end) && end > start && text.slice(start, end) === anchor.exact)) {
+    start = findOccurrence(text, anchor.exact, anchor.occurrence || 0)
+    if (start < 0) return false
+    end = start + anchor.exact.length
+  }
+  const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT)
+  const nodes = []
+  let n
+  while ((n = walker.nextNode())) nodes.push(n)
+  let pos = 0
+  let lastMark = null
+  let inserted = false
+  for (const node of nodes) {
+    const nStart = pos
+    const nEnd = pos + node.data.length
+    const a = Math.max(start, nStart)
+    const b = Math.min(end, nEnd)
+    if (a < b) {
+      const r = document.createRange()
+      r.setStart(node, a - nStart)
+      r.setEnd(node, b - nStart)
+      const mark = document.createElement('mark')
+      mark.className = 'qhl'
+      mark.dataset.qid = String(q.id)
+      try { r.surroundContents(mark) } catch (e) { /* 边界落在元素节点时跳过该段 */ }
+      if (mark.parentNode) {
+        lastMark = mark
+        if (b >= end && inlineBadge) { mark.after(quoteBadge(i, q)); inserted = true; lastMark = null }
+      }
+    }
+    pos = nEnd
+    if (pos >= end) break
+  }
+  if (inlineBadge && !inserted) {
+    if (lastMark) lastMark.after(quoteBadge(i, q))
+    else box.appendChild(quoteBadge(i, q))
+  }
+  return true
+}
+function applyQuoteMarks(root, arr) {
+  const key = root.dataset.qk
+  if (!key) return
+  const mine = []
+  for (let i = 0; i < arr.length; i++) {
+    const q = arr[i]
+    if (q.anchor && q.anchor.key === key) mine.push({ q, i })
+  }
+  if (!mine.length) return
+  const isTool = root.classList.contains('tool-card')
+  if (isTool) root.classList.add('q-quoted')
+  const boxes = root.querySelectorAll('[data-selectable]')
+  for (const { q, i } of mine) {
+    const a = q.anchor
+    if (isTool) {
+      addToolBadge(root, i, q)
+      if (a.kind === 'range') {
+        const box = boxes[a.sel || 0]
+        if (box) highlightQuoteRange(box, a, q, i, false)
+      }
+      continue
+    }
+    const box = a.kind === 'message' && a.sel == null ? root : boxes[a.sel || 0]
+    if (!box) continue
+    if (a.kind === 'message') {
+      const end = box.textContent.length
+      if (end) {
+        // 整条引用把编号放在开头（选区引用放在片段末尾），长段落不会把气泡挤到下一行
+        highlightQuoteRange(box, { start: 0, end, exact: box.textContent, occurrence: 0 }, q, i, false)
+        const badge = quoteBadge(i, q)
+        const first = box.querySelector('mark.qhl[data-qid="' + q.id + '"]')
+        if (first) first.before(badge)
+        else box.prepend(badge)
+      } else {
+        box.prepend(quoteBadge(i, q))
+      }
+    } else if (a.kind === 'range') {
+      highlightQuoteRange(box, a, q, i, true)
+    }
+  }
+}
+function clearQuoteMarks(sc) {
+  if (!sc) return
+  sc.querySelectorAll('mark.qhl').forEach((m) => {
+    const p = m.parentNode
+    if (!p) return
+    while (m.firstChild) p.insertBefore(m.firstChild, m)
+    p.removeChild(m)
+  })
+  sc.querySelectorAll('.qbdg').forEach((b) => b.remove())
+  sc.querySelectorAll('.q-quoted').forEach((n) => n.classList.remove('q-quoted'))
+}
+function refreshQuoteMarks() {
+  const sc = chatScrollEl()
+  if (!sc) return
+  clearQuoteMarks(sc)
+  if (!S.current) return
+  const arr = quotesOf(S.current)
+  if (!arr.length) return
+  sc.querySelectorAll('[data-qk]').forEach((root) => applyQuoteMarks(root, arr))
+}
+function countOccurrences(hay, needle) {
+  if (!needle) return 0
+  let n = 0, i = 0
+  while ((i = hay.indexOf(needle, i)) >= 0) { n++; i += needle.length }
+  return n
+}
+function findOccurrence(hay, needle, occurrence) {
+  if (!needle) return -1
+  let at = -1, i = 0
+  for (let n = 0; n <= occurrence; n++) { at = hay.indexOf(needle, i); if (at < 0) return -1; i = at + needle.length }
+  return at
 }
 /* 注解面板 */
 let quoteEdit = { sid: null, i: 0 }
@@ -2105,7 +2287,7 @@ function openQuoteSheet(sid, i) {
   const q = arr[i]
   if (!q) return
   quoteEdit = { sid, i }
-  $('#quote-title').textContent = '引用 · ' + q.label
+  $('#quote-title').textContent = '引用 ' + (i + 1) + '/' + arr.length + ' · ' + q.label
   const full = $('#quote-full')
   full.textContent = q.text
   const note = $('#quote-note')
@@ -2122,9 +2304,33 @@ function focusNote(note) {
   // 兜底：若首次 focus 没生效，下一帧再试（此时已非手势内，只保证光标在位，键盘靠上面那次同步 focus）
   if (document.activeElement !== note) requestAnimationFrame(() => { if (document.activeElement !== note) { try { note.focus({ preventScroll: true }) } catch (e) {} } })
 }
+/* 选区 → 原文锚点：记录消息 key、可框选元素的序号、文本起止/精确文本。
+   聊天区重建后按 key 找回消息，用文本偏移（对不上就按精确文本第 n 次出现）重画高亮。 */
+function rangeAnchorOf(box, range) {
+  const root = box.closest('[data-qk]')
+  if (!root || !root.dataset.qk) return null
+  const boxes = Array.from(root.querySelectorAll('[data-selectable]'))
+  const sel = Math.max(0, boxes.indexOf(box))
+  const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT)
+  let pos = 0, start = null, end = null, n
+  while ((n = walker.nextNode())) {
+    if (n === range.startContainer) start = pos + range.startOffset
+    if (n === range.endContainer) end = pos + range.endOffset
+    pos += n.data.length
+  }
+  let exact = ''
+  if (start != null && end != null && end > start) exact = box.textContent.slice(start, end)
+  if (!exact) {
+    exact = String(range)
+    const at = box.textContent.indexOf(exact)
+    if (at < 0) return null
+    start = at; end = at + exact.length
+  }
+  return { kind: 'range', key: root.dataset.qk, sel, start, end, exact, occurrence: countOccurrences(box.textContent.slice(0, start), exact) }
+}
 /* ================= 选区片段引用：框选文字 → 「引用」入口 =================
    在消息/工具内容里框选一段文字，出现「引用」入口；点它 = quoteNow(sid, label, 选中文本)，
-   与每条消息下方常驻的 ❝ 按钮完全同一条路（进引用 chips 条 + 立即弹注解面板），下游不用改。
+   与每条消息下方常驻的 ❝ 按钮完全同一条路（进引用总览 + 立即弹注解面板），下游不用改。
    位置：触屏用输入区上沿的宽条（图标 + 字数 + 片段预览 + 取消，方案 A）；鼠标环境仍用贴着
    选区的浮钮。系统原生菜单（拷贝/查询/翻译/共享）必定出现在选区上下那一小段里，空间不够时
    还会翻到另一侧；触屏上贴着选区怎么放都可能被压住。宽条隔着整段对话内容，菜单两个方向都
@@ -2158,7 +2364,7 @@ function initQuoteSelection() {
     const elm = node.nodeType === 1 ? node : node.parentElement
     const box = elm && elm.closest ? elm.closest(SELECTABLE) : null
     if (!box || !box.contains(range.startContainer) || !box.contains(range.endContainer)) return null
-    return { range, text, box }
+    return { range, text, box, anchor: rangeAnchorOf(box, range) }
   }
 
   // 鼠标环境：没有系统选择菜单，浮钮贴着选区最顺手（在输入区前翻到选区上方）
@@ -2192,7 +2398,7 @@ function initQuoteSelection() {
     if (!host.classList.contains('active')) { hide(); return }
     const ctx = readSelection()
     if (!ctx) { hide(); return }
-    last = { text: ctx.text, label: ctx.box.getAttribute('data-label') || '助手' }
+    last = { text: ctx.text, label: ctx.box.getAttribute('data-label') || '助手', anchor: ctx.anchor }
     if (isCoarsePointer()) {
       const one = ctx.text.replace(/\s+/g, ' ')
       barCount.textContent = String(ctx.text.replace(/\s/g, '').length)
@@ -2233,12 +2439,13 @@ function initQuoteSelection() {
     const ctx = readSelection()
     const text = ctx ? ctx.text : (last && last.text)
     const label = ctx ? (ctx.box.getAttribute('data-label') || '助手') : (last && last.label)
+    const anchor = ctx ? ctx.anchor : (last && last.anchor)
     if (!text || !S.current) { hide(); return }
     const sel = window.getSelection()
     if (sel && sel.removeAllRanges) sel.removeAllRanges()
     hide()
     last = null
-    quoteNow(S.current, label || '助手', text)   // 复用现有入口：进 chips + 弹注解面板
+    quoteNow(S.current, label || '助手', text, anchor)   // 进引用总览 + 弹注解面板
   }
 
   // 浮钮与引用条共用同一个手势入口；pointerdown preventDefault 保住选区。
@@ -2265,10 +2472,19 @@ function itemKey(item) {
   if (item.kind === 'peer') return item.seq != null ? 'p' + item.seq : null
   return null
 }
+/* 引用锚点用的消息 key：系统行没有 itemKey，用 seq/time 兜底 */
+function quoteKeyOf(item) {
+  const k = itemKey(item)
+  if (k) return k
+  if (item && item.kind === 'sys') return item.seq != null ? 'y' + item.seq : (item.time ? 'y' + item.time : null)
+  return null
+}
 function itemNode(s, item) {
   const k = itemKey(item)
   const node = itemNodeInner(s, item)
   if (k && node && node.dataset) node.dataset.k = k
+  const qk = quoteKeyOf(item)
+  if (qk && node && node.dataset) node.dataset.qk = qk
   return node
 }
 function itemNodeInner(s, item) {
@@ -2281,10 +2497,44 @@ function itemNodeInner(s, item) {
       b.dataset.label = '用户'
       const parsed = parseQuotedMessage(item.text)
       if (parsed) {
-        // 引用消息：引用块（含来源）+【注】+ 正文分层显示，原文仍是纯文本（协议兼容）
+        // 引用消息：引用块（含来源）+【注】+ 正文分层显示；>2 条默认折叠，正文先露出来
+        const many = parsed.quotes.length > 2
+        const host = many ? el('div', 'qblocks') : b
+        if (many) host.hidden = true
         for (const q of parsed.quotes) {
-          b.appendChild(el('div', 'qblk', '[' + q.label + '] ' + q.text))
-          if (q.note) b.appendChild(el('div', 'qnote', '【注】' + q.note))
+          const item = el('div', 'qitem')
+          item.appendChild(el('div', 'qblk', '[' + q.label + '] ' + q.text))
+          if (q.note) item.appendChild(el('div', 'qnote', '【注】' + q.note))
+          if (q.text.length > 90) {
+            const t = el('button', 'qblk-toggle', '展开全文')
+            t.type = 'button'
+            t.onclick = (e) => {
+              e.stopPropagation()
+              const blk = item.querySelector('.qblk')
+              const open = !blk.classList.contains('open')
+              blk.classList.toggle('open', open)
+              t.textContent = open ? '收起' : '展开全文'
+            }
+            item.appendChild(t)
+          }
+          host.appendChild(item)
+        }
+        if (many) {
+          const notes = parsed.quotes.filter((q) => q.note && q.note.trim()).length
+          const sum = el('button', 'qsum')
+          sum.type = 'button'
+          sum.setAttribute('aria-expanded', 'false')
+          const ic = el('span', 'qsum-ic'); ic.innerHTML = ICONS.quote
+          const tx = el('span', 'qsum-tx', '引用 ' + parsed.quotes.length + ' 条' + (notes ? ' · ' + notes + ' 条注解' : ''))
+          const chev = el('span', 'qsum-chev', '▾')
+          sum.append(ic, tx, chev)
+          sum.onclick = () => {
+            const open = host.hidden
+            host.hidden = !open
+            sum.setAttribute('aria-expanded', open ? 'true' : 'false')
+            chev.textContent = open ? '▴' : '▾'
+          }
+          b.append(sum, host)
         }
         if (parsed.body) b.appendChild(el('div', 'qbody', parsed.body))
       } else if (item.text) b.innerHTML = linkifyText(voiceStripHint(item.text))  // 裸 URL 可点；换行由 pre-wrap 保留
@@ -2301,7 +2551,7 @@ function itemNodeInner(s, item) {
         meta.appendChild(cp)
       }
       const uq = metaIcon('quote', '引用这条')
-      uq.onclick = () => quoteNow(s.id, '用户', item.text || '[图片]')
+      uq.onclick = () => quoteNow(s.id, '用户', item.text || '[图片]', { kind: 'message', key: quoteKeyOf(item), sel: 0 })
       meta.appendChild(uq)
       if (item.failed) {
         const r = el('span', 'retry-send', '发送失败 · 点按重试')
@@ -2359,7 +2609,7 @@ function itemNodeInner(s, item) {
         meta.appendChild(sp)
       }
       const aq = metaIcon('quote', '引用这条回答')
-      aq.onclick = () => quoteNow(s.id, '助手', item.text)
+      aq.onclick = () => quoteNow(s.id, '助手', item.text, { kind: 'message', key: quoteKeyOf(item), sel: 0 })
       meta.appendChild(aq)
       // 消息评价（👍/👎）：常驻小图标，再点同向 = 撤销；状态来自 messageFeedback/list（打开会话时拉取）
       if (item.mid) {
@@ -2439,7 +2689,7 @@ function itemNodeInner(s, item) {
       sq.type = 'button'
       sq.setAttribute('aria-label', '引用这条系统消息')
       sq.innerHTML = ICONS.quote
-      sq.onclick = () => quoteNow(S.current, '系统', item.text)
+      sq.onclick = () => quoteNow(S.current, '系统', item.text, { kind: 'message', key: quoteKeyOf(item), sel: null })
       d.appendChild(sq)
       return d
     }
@@ -10741,5 +10991,5 @@ document.addEventListener('keydown', (e) => {
 })
 /* 调试/端到端验证钩子：真实验证需要触达闭包内部（如主动断开 WS 走真实重连路径）。
    页面脚本本就同源同权，不构成新的暴露面。 */
-try { window.__dsh = { S, Mux, Diag, sess, renderChat, chatScrollEl, nearBottom, openTeamSheet, openKidsSheet, openChildChat, VOICE, voiceSpeak, readSpeak, modeOf, modeSet, applyMode, voiceSetMode, vTranscribeAndSend, vSubmitRecording, vFetchPara } } catch (e) {}
+try { window.__dsh = { S, Mux, Diag, sess, renderChat, chatScrollEl, nearBottom, openTeamSheet, openKidsSheet, openChildChat, VOICE, voiceSpeak, readSpeak, modeOf, modeSet, applyMode, voiceSetMode, vTranscribeAndSend, vSubmitRecording, vFetchPara, quotesOf, addQuote, quoteNow, openQuoteSheet, refreshQuoteMarks } } catch (e) {}
 })()
