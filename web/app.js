@@ -2281,12 +2281,12 @@ function findOccurrence(hay, needle, occurrence) {
   return at
 }
 /* 注解面板 */
-let quoteEdit = { sid: null, i: 0 }
+let quoteEdit = { sid: null, i: 0, noteDraft: '', noteAtDown: null }
 function openQuoteSheet(sid, i) {
   const arr = quotesOf(sid)
   const q = arr[i]
   if (!q) return
-  quoteEdit = { sid, i }
+  quoteEdit = { sid, i, noteDraft: q.note || '', noteAtDown: null }
   $('#quote-title').textContent = '引用 ' + (i + 1) + '/' + arr.length + ' · ' + q.label
   const full = $('#quote-full')
   full.textContent = q.text
@@ -2303,6 +2303,37 @@ function focusNote(note) {
   if (sel && document.activeElement === note) { sel.selectAllChildren(note); sel.collapseToEnd() }  // 光标落末尾
   // 兜底：若首次 focus 没生效，下一帧再试（此时已非手势内，只保证光标在位，键盘靠上面那次同步 focus）
   if (document.activeElement !== note) requestAnimationFrame(() => { if (document.activeElement !== note) { try { note.focus({ preventScroll: true }) } catch (e) {} } })
+}
+/* 注解保存：点「保存注解」时键盘收起 / 输入法提交可能让 contenteditable 在 blur 时丢内容。
+   - input/composition 事件持续留一份草稿；
+   - 保存按钮的 pointerdown/touchstart/mousedown（都在 blur 之前）再快照一次；
+   - 保存时以 blur 后的 DOM 为准，但 DOM 若变空、或只剩 blur 前文本的较短前缀，就回退到快照；
+     输入法把组字提交成更短但不同的文本（如 nihao → 你好）时仍以 DOM 为准。 */
+function syncQuoteNoteDraft() {
+  if (quoteEdit.sid == null) return
+  const note = $('#quote-note')
+  if (note) quoteEdit.noteDraft = editableText(note)
+}
+function snapshotQuoteNote() {
+  if (quoteEdit.sid == null) return
+  const note = $('#quote-note')
+  if (!note) return
+  const text = editableText(note)
+  quoteEdit.noteAtDown = text
+  quoteEdit.noteDraft = text
+}
+function currentQuoteNote() {
+  let out = editableText($('#quote-note'))
+  for (const cap of [quoteEdit.noteAtDown, quoteEdit.noteDraft]) {
+    if (typeof cap !== 'string' || !cap) continue
+    if (!out) { out = cap; continue }
+    if (cap.length > out.length && cap.startsWith(out)) out = cap
+  }
+  return out
+}
+function blurQuoteNote() {
+  const note = $('#quote-note')
+  if (note) { try { note.blur() } catch (e) {} }
 }
 /* 选区 → 原文锚点：记录消息 key、可框选元素的序号、文本起止/精确文本。
    聊天区重建后按 key 找回消息，用文本偏移（对不上就按精确文本第 n 次出现）重画高亮。 */
@@ -9658,11 +9689,23 @@ function buildShell() {
   $('#ts-ov').addEventListener('click', (e) => { if (e.target.id === 'ts-ov') ovSet('ts-ov', false) })
   $('#ts-close').onclick = () => ovSet('ts-ov', false)
   // 引用注解面板：关闭/保存/删除
-  $('#quote-ov').addEventListener('click', (e) => { if (e.target.id === 'quote-ov') ovSet('quote-ov', false) })
-  $('#quote-close').onclick = () => ovSet('quote-ov', false)
+  $('#quote-ov').addEventListener('click', (e) => { if (e.target.id === 'quote-ov') { blurQuoteNote(); ovSet('quote-ov', false) } })
+  $('#quote-close').onclick = () => { blurQuoteNote(); ovSet('quote-ov', false) }
+  const quoteNoteEl = $('#quote-note')
+  if (quoteNoteEl) {
+    quoteNoteEl.addEventListener('input', syncQuoteNoteDraft)
+    quoteNoteEl.addEventListener('compositionupdate', syncQuoteNoteDraft)
+    quoteNoteEl.addEventListener('compositionend', syncQuoteNoteDraft)
+  }
+  const quoteSaveEl = $('#quote-save')
+  if (quoteSaveEl) {
+    // blur 之前先抓住输入法当前显示的内容（iOS 收起键盘/提交组字可能让 DOM 丢尾巴）
+    for (const ev of ['pointerdown', 'touchstart', 'mousedown']) quoteSaveEl.addEventListener(ev, snapshotQuoteNote, { capture: true, passive: true })
+  }
   $('#quote-save').onclick = () => {
     const arr = quotesOf(quoteEdit.sid)
-    if (arr[quoteEdit.i]) arr[quoteEdit.i].note = editableText($('#quote-note'))  // innerText 读回：注解里的换行不能丢
+    if (arr[quoteEdit.i]) arr[quoteEdit.i].note = currentQuoteNote()  // 读回注解：优先 DOM，blur 丢内容时回退到 blur 前快照
+    blurQuoteNote()
     ovSet('quote-ov', false)
     renderQuoteStrip()
     vibrate(8)
@@ -9672,7 +9715,7 @@ function buildShell() {
     if (arr[quoteEdit.i]) arr.splice(quoteEdit.i, 1)
     // 删除后指向下一条（若有），保持面板可连续编辑
     if (arr.length) { openQuoteSheet(quoteEdit.sid, Math.min(quoteEdit.i, arr.length - 1)) }
-    else ovSet('quote-ov', false)
+    else { blurQuoteNote(); ovSet('quote-ov', false) }
     renderQuoteStrip()
   }
   // ⋯ 菜单二级面板：返回按钮
