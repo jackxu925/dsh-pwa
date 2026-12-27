@@ -208,10 +208,30 @@ function md(src) {
   s = s.replace(/!\[([^\]]*)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">[图]$1</a>')  // 图片语法 → 链接（不残留感叹号）
   s = s.replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
   const lines = s.split('\n')
-  let html = '', list = null, para = [], table = []
-  let listItems = ''
+  let html = '', para = [], table = [], quote = []
+  // 嵌套列表按缩进入栈：每一项先以字符串形式挂着，等子列表关闭时再拼进 <li>，
+  // 这样 `1. xxx` 下面缩进的 `- yyy` 会成为该 <li> 内的 <ul>，而不是丢出列表外的段落。
+  const lists = []
+  let listGap = false   // 列表项之间隔着空行（松散列表）仍属同一列表，编号不能重新从 1 开始
+  const listTag = (l) => (l.ordered ? 'ol' : 'ul')
+  const closeList = () => {
+    const l = lists.pop()
+    const frag = '<' + listTag(l) + '>' + l.items.map((it) => '<li>' + it + '</li>').join('') + '</' + listTag(l) + '>'
+    if (lists.length) {
+      const parent = lists[lists.length - 1]
+      parent.items[parent.items.length - 1] += frag
+    } else html += frag
+  }
+  const flushList = () => { listGap = false; while (lists.length) closeList() }
+  const indentOf = (ws) => ws.replace(/\t/g, '    ').length
+  const addItem = (indent, ordered, text) => {
+    while (lists.length && lists[lists.length - 1].indent > indent) closeList()
+    if (lists.length && lists[lists.length - 1].indent === indent && lists[lists.length - 1].ordered !== ordered) closeList()
+    if (!lists.length || lists[lists.length - 1].indent < indent) lists.push({ ordered, indent, items: [] })
+    lists[lists.length - 1].items.push(text)
+  }
   const flushPara = () => { if (para.length) { html += '<p>' + para.join('<br>') + '</p>'; para = [] } }
-  const flushList = () => { if (list) { html += '<' + list + '>' + listItems + '</' + list + '>'; list = null; listItems = '' } }
+  const flushQuote = () => { if (quote.length) { html += '<blockquote>' + quote.join('<br>') + '</blockquote>'; quote = [] } }
   const flushTable = () => {
     if (table.length >= 2) {
       // | a | b | 行 → 单元格；|---|---| 判定为表头分隔（真表格替代等宽竖线文本，390px 上列才能对齐）
@@ -232,22 +252,28 @@ function md(src) {
   }
   for (const raw of lines) {
     const line = raw
-    const blk = line.match(/^(\d+)$/)
-    if (blk) { flushPara(); flushList(); flushTable(); html += blocks[+blk[1]]; continue }
-    if (/^\s*\|.*\|\s*$/.test(line)) { flushPara(); flushList(); table.push(line); continue }
+    const blk = line.match(/^[ \t]*(\d+)\s*$/)
+    if (blk && +blk[1] < blocks.length) { flushPara(); flushList(); flushTable(); flushQuote(); html += blocks[+blk[1]]; continue }
+    if (/^\s*\|.*\|\s*$/.test(line)) { flushPara(); flushList(); flushQuote(); table.push(line); continue }
     flushTable()
     const h = line.match(/^(#{1,4})\s+(.*)$/)
-    if (h) { flushPara(); flushList(); html += '<h' + (h[1].length + 1) + '>' + h[2] + '</h' + (h[1].length + 1) + '>'; continue }
-    const ul = line.match(/^[-*]\s+(.*)$/)
-    if (ul) { flushPara(); if (list !== 'ul') { flushList(); list = 'ul'; listItems = '' } listItems += '<li>' + ul[1] + '</li>'; continue }
-    const ol = line.match(/^\d+[.)]\s+(.*)$/)
-    if (ol) { flushPara(); if (list !== 'ol') { flushList(); list = 'ol'; listItems = '' } listItems += '<li>' + ol[1] + '</li>'; continue }
-    const bq = line.match(/^>\s?(.*)$/)
-    if (bq) { flushPara(); flushList(); html += '<blockquote>' + bq[1] + '</blockquote>'; continue }
-    if (line.trim() === '') { flushPara(); flushList(); continue }
+    if (h) { flushPara(); flushList(); flushQuote(); html += '<h' + (h[1].length + 1) + '>' + h[2] + '</h' + (h[1].length + 1) + '>'; continue }
+    // linkifyRaw 已经把 `>` 转义成 `&gt;`，引用必须同时认这两种写法，否则会原样显示成 &gt;
+    const bq = line.match(/^(?:>|&gt;)\s?(.*)$/)
+    if (bq) { flushPara(); flushList(); quote.push(bq[1]); continue }
+    flushQuote()
+    const ul = line.match(/^([ \t]*)[-*+]\s+(.*)$/)
+    if (ul) { flushPara(); listGap = false; addItem(indentOf(ul[1]), false, ul[2]); continue }
+    const ol = line.match(/^([ \t]*)\d+[.)]\s+(.*)$/)
+    if (ol) { flushPara(); listGap = false; addItem(indentOf(ol[1]), true, ol[2]); continue }
+    if (listGap) flushList()
+    // 列表项续行（缩进的普通文本，如两声空格硬换行后的下一行）：并入当前项，别拆成段落
+    if (lists.length && /^[ \t]+\S/.test(line)) { const l = lists[lists.length - 1]; l.items[l.items.length - 1] += '<br>' + line.trim(); continue }
+    if (line.trim() === '') { flushPara(); if (lists.length) listGap = true; continue }
+    flushList()
     para.push(line)
   }
-  flushPara(); flushList(); flushTable()
+  flushPara(); flushList(); flushTable(); flushQuote()
   return html
 }
 
