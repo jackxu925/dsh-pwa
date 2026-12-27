@@ -1147,6 +1147,7 @@ function foldEvent(s, event, view, opts) {
       } else if (c.type === 'block-end' && s.live && c.index !== undefined) {
         delete s.live.texts[c.index]
         if (s.live.reasoning) delete s.live.reasoning[c.index]
+        renderLive(s)
       }
       break
     }
@@ -1599,14 +1600,21 @@ function rerenderQuestion(s, q) {
 /* ================= 渲染：对话 ================= */
 function chatScrollEl() { return $('#chat-scroll') }
 function nearBottom(sc) { return sc.scrollHeight - sc.scrollTop - sc.clientHeight < 120 }
+/* 用户真实滚动输入是否还在进行（触摸未抬手 / 滚轮刚有输入）。
+ * scroll 事件分不清程序化写入和用户滚动（重负载下还会滞后上百毫秒），所以「不抢滚动权」只认真实输入事件。 */
+function userDrivingScroll(sc) {
+  return !!sc && (!!sc._touching || Date.now() < (sc._wheelUntil || 0))
+}
 /* 钉在底部。iOS WebKit 在惯性滚动/键盘聚焦期间会丢弃单次 scrollTop 赋值——
- * 下一帧再确认一次；用户一旦主动上滑（gap 超 Threshold）立即放弃，不抢滚动权 */
-function scrollBottom(sc, force) {
+ * 下一帧再确认一次；用户一旦开始滑动立即放弃，不抢滚动权（hard=强制落底，如首次打开/自己发消息） */
+function scrollBottom(sc, force, hard) {
   if (!(force || nearBottom(sc))) return
+  if (!hard && userDrivingScroll(sc)) return
   sc._lastStick = Date.now()
   sc._selfScrollAt = Date.now()
   sc.scrollTop = sc.scrollHeight
   requestAnimationFrame(() => {
+    if (!hard && userDrivingScroll(sc)) return
     if (Math.abs(sc.scrollHeight - sc.scrollTop - sc.clientHeight) < 160) { sc._selfScrollAt = Date.now(); sc.scrollTop = sc.scrollHeight }
   })
 }
@@ -1964,8 +1972,8 @@ function renderChat(s, forceScroll) {
   const sc = chatScrollEl()
   if (!sc) return
   // 钉不钉看「用户意图」而不是此刻位置：图片撑开/内容抖动造成的瞬时脱底不该永久取消跟随；
-  // 只有用户真的上滑（scroll 事件里 gap 超阈值）才置 follow=false
-  const stick = forceScroll || s.follow
+  // 只有用户真的上滑才置 follow=false。用户手势进行中先按锚点守住视野（不抢滚动、清空重建也不跳位）。
+  const stick = !!forceScroll || (s.follow && !userDrivingScroll(sc))
   // 不在底部时先记下「视野顶部那条内容」：清空重建会把 scrollTop 夹回 0（阅读位置直接跳回最上面），
   // 重建后按锚点对回原位——翻页插入旧消息、运行中刷新、图片解码都走这一条路
   const anchor = stick ? null : captureAnchor(sc)
@@ -1999,7 +2007,7 @@ function renderChat(s, forceScroll) {
   syncLivePill(s)   // 运行中的轮：实时统计 pill（挂在刚刷出来的节点上）
   if (anchor) restoreAnchor(sc, anchor)
   refreshChatChrome(s)
-  scrollBottom(sc, stick)
+  scrollBottom(sc, stick, !!forceScroll)
 }
 /* 会话视图的低频重渲染：事件流期间合并到每 ~80ms 一次 */
 const renderTimers = new Map()
@@ -6178,7 +6186,9 @@ Mux.handlers.follow = (v, meta) => {
     s.updatedAt = Date.now()
     if (s.loaded) {
       foldEvent(s, v.event)
-      if (S.current === s.id) scheduleRender(s)
+      // 流式增量（assistant/chunk）已由 foldEvent→renderLive 就地更新气泡，不能再触发整表重建：
+      // 会话在思考/输出时每 ~80ms 清空并重建整条时间线会打断用户滚动、让旧消息反复播 msgin 动画
+      if (S.current === s.id && !(v.event && v.event.type === 'assistant/chunk')) scheduleRender(s)
       renderListSoon()
     }
   } else if (v.type === 'assistant-stream') {
@@ -9658,10 +9668,52 @@ function buildShell() {
     if (S.current && sess(S.current).follow) { sc._selfScrollAt = Date.now(); sc.scrollTop = sc.scrollHeight; return }
     reanchorAfterLoad(sc)
   }, true)
-  $('#chat-scroll').addEventListener('scroll', () => {
+  // 用户真实滚动输入（触摸 / 滚轮）：滚动权归用户。① 手势期间禁掉程序化 scrollTop 写入；
+  // ② 一离开底部就立刻停跟——不等 scroll 事件，也不等 120px 迟滞带，否则思考流每来一段就把位置抢回底部
+  const chatSc = $('#chat-scroll')
+  chatSc.addEventListener('touchstart', (e) => {
+    chatSc._touching = true
+    chatSc._userScrollAt = Date.now()
+    const t = e.touches && e.touches[0]
+    chatSc._touchX = t ? t.clientX : 0
+    chatSc._touchY = t ? t.clientY : 0
+  }, { passive: true })
+  chatSc.addEventListener('touchmove', (e) => {
+    chatSc._userScrollAt = Date.now()
+    const t = e.touches && e.touches[0]
+    if (!t || !S.current) return
+    const dy = t.clientY - (chatSc._touchY || 0)
+    // 手指下滑 = 看更早的内容：立刻停跟（上滑回最新由 scroll 事件在真正到底时恢复跟随）
+    if (dy > 2 && dy > Math.abs(t.clientX - (chatSc._touchX || 0))) sess(S.current).follow = false
+  }, { passive: true })
+  // 收手监听挂在 document 捕获阶段：子节点的 touchend 即使 stopPropagation 也能复位，不会把「手势中」卡死
+  const endChatTouch = (e) => {
+    if (e && e.touches && e.touches.length) return
+    chatSc._touching = false
+    chatSc._userScrollAt = Date.now()
+  }
+  document.addEventListener('touchend', endChatTouch, true)
+  document.addEventListener('touchcancel', endChatTouch, true)
+  chatSc.addEventListener('wheel', (e) => {
+    chatSc._userScrollAt = Date.now()
+    chatSc._wheelUntil = Date.now() + 150
+    if (e.deltaY < 0 && S.current) sess(S.current).follow = false   // 滚轮向上 = 看更早的内容
+  }, { passive: true })
+  chatSc.addEventListener('scroll', () => {
     const sc = chatScrollEl()
     if (!sc) return
-    if (S.current) sess(S.current).follow = nearBottom(sc)  // 跟随意图：到底 true、离开 false
+    if (S.current) {
+      const s = sess(S.current)
+      const gap = sc.scrollHeight - sc.scrollTop - sc.clientHeight
+      const userDriven = sc._touching || Date.now() - (sc._userScrollAt || 0) < 350
+      if (userDriven) {
+        // 用户自己的滚动：离开底部任何距离都立刻停跟，只有真的回到底部才恢复；
+        // 惯性滚动还没停时刷新窗口，别让后续流式写入插进来
+        s.follow = gap <= 4
+        if (!s.follow) sc._userScrollAt = Date.now()
+      } else if (gap > 120) s.follow = false
+      else if (gap <= 4) s.follow = true   // 程序化/排版滚动保留 120px 迟滞，不因内容长高误判
+    }
     // 用户滚动会刷新锚点期望值：图片补位逻辑就不会把「用户自己滑的距离」当成排版位移补回去
     if (sc._anchor && sc._anchor.key) { const n = sc.querySelector('[data-k="' + sc._anchor.key + '"]'); if (n) sc._anchor.top = n.getBoundingClientRect().top }
     const userScrolled = Date.now() - (sc._selfScrollAt || 0) > 200
