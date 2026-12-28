@@ -829,6 +829,18 @@ function imageBlocksOf(content) {
     .filter((b) => b.attachmentId)
 }
 
+/* 用户消息里的文件附件（宿主准入后是 {type:'file', attachment:{attachmentId,name,bytes}}）。 */
+function fileBlocksOf(content) {
+  if (!Array.isArray(content)) return []
+  return content
+    .filter((b) => b && b.type === 'file' && b.attachment && b.attachment.attachmentId)
+    .map((b) => ({
+      attachmentId: b.attachment.attachmentId,
+      name: b.attachment.name || '文件',
+      bytes: typeof b.attachment.bytes === 'number' ? b.attachment.bytes : 0,
+    }))
+}
+
 function imageName(image, index) {
   return (image && image.name) || ('图片 ' + ((index || 0) + 1))
 }
@@ -952,6 +964,24 @@ function appendMessageImages(s, bubble, images) {
     bubble.appendChild(imageGridNode(s, usable))
   }
 }
+/* 消息里的文件附件：气泡内的只读文件卡（宿主没有给客户端读文件字节的接口，只展示名称/大小）。 */
+function appendMessageFiles(bubble, files) {
+  const usable = (files || []).filter((f) => f && (f.name || f.attachmentId))
+  if (!usable.length) return
+  const wrap = el('div', 'msg-files')
+  for (const f of usable) {
+    const card = el('div', 'msg-file')
+    card.setAttribute('aria-label', '附件：' + (f.name || '文件'))
+    const ext = extOf(f.name)
+    card.appendChild(el('span', 'ext-chip mini ' + extChipClass(ext), extLabel(ext)))
+    const mid = el('div', 'mf-mid')
+    mid.appendChild(el('div', 'mf-name', f.name || '文件'))
+    mid.appendChild(el('div', 'mf-meta', fmtBytes(f.bytes) || '附件'))
+    card.appendChild(mid)
+    wrap.appendChild(card)
+  }
+  bubble.appendChild(wrap)
+}
 /* 读取+压缩（长边 1600 / 超限转 jpeg） */
 function fileToImage(file) {
   return new Promise((resolve, reject) => {
@@ -1067,7 +1097,8 @@ function foldEvent(s, event, view, opts) {
       if (src.kind && src.kind !== 'user') return  // 注入类上下文不显示（插话的持久事件也是 user 来源，靠 rpcId 与乐观回显对上）
       const text = textOf(d.content)
       const images = imageBlocksOf(d.content)
-      if (!text.trim() && !images.length) return
+      const files = fileBlocksOf(d.content)
+      if (!text.trim() && !images.length && !files.length) return
       // 乐观上屏去重：同一 rpcId 的消息已上屏则就地转正
       const rid = d.source && d.source.rpcId
       if (rid) {
@@ -1076,7 +1107,8 @@ function foldEvent(s, event, view, opts) {
           // 转正合并：乐观图片（本地 dataURL + 压缩时已知的宽高比）优先于事件折叠块
           //（折叠块只剩 attachmentId，换了会丢掉尺寸占位、回到 80px 占位再撑开的老路）
           const keepImgs = (s.items[i].images && s.items[i].images.length) ? s.items[i].images : (images.length ? images : null)
-          s.items[i] = { ...s.items[i], text: text || s.items[i].text, images: keepImgs, pending: false, failed: false, time: event.time }
+          const keepFiles = (s.items[i].files && s.items[i].files.length) ? s.items[i].files : (files.length ? files : null)
+          s.items[i] = { ...s.items[i], text: text || s.items[i].text, images: keepImgs, files: keepFiles, pending: false, failed: false, time: event.time }
           s.lastPreview = text || s.lastPreview
           if (text) s.lastPrompt = previewText(text)
           break
@@ -1088,16 +1120,17 @@ function foldEvent(s, event, view, opts) {
         const j = s.items.findIndex((x) => x.kind === 'user' && x.steerEcho && t24 && (x.text || '').slice(0, 24) === t24)
         if (j >= 0) {
           const keepImgs2 = (s.items[j].images && s.items[j].images.length) ? s.items[j].images : (images.length ? images : null)
-          s.items[j] = { ...s.items[j], text, images: keepImgs2, pending: false, steerEcho: false, failed: false, time: event.time, seq: event.seq, rpcId: rid || s.items[j].rpcId }
+          const keepFiles2 = (s.items[j].files && s.items[j].files.length) ? s.items[j].files : (files.length ? files : null)
+          s.items[j] = { ...s.items[j], text, images: keepImgs2, files: keepFiles2, pending: false, steerEcho: false, failed: false, time: event.time, seq: event.seq, rpcId: rid || s.items[j].rpcId }
           s.lastPreview = text || s.lastPreview
           if (text) s.lastPrompt = previewText(text)
           break
         }
       }
-      s.items.push({ kind: 'user', text, images: images.length ? images : null, time: event.time, seq: event.seq, rpcId: rid || null })
+      s.items.push({ kind: 'user', text, images: images.length ? images : null, files: files.length ? files : null, time: event.time, seq: event.seq, rpcId: rid || null })
       s._qStale = true   // 「问过的问题」的缓存/计数作废，下次打开重算
-      s.lastPreview = text || '[图片]'
-      s.lastPrompt = previewText(text) || '[图片]'
+      s.lastPreview = text || (images.length ? '[图片]' : '[文件]')
+      s.lastPrompt = previewText(text) || (images.length ? '[图片]' : '[文件]')
       break
     }
     case 'turn/start':
@@ -1993,7 +2026,7 @@ function renderChat(s, forceScroll) {
   if (s.items.some((x) => x.steerEcho)) {
     const settled = s.items.filter((x) => x.kind === 'user' && !x.steerEcho && !x.pending).map((x) => (x.text || '').slice(0, 24))
     s.items = s.items.filter((x) => !(x.steerEcho && (
-      (!x.text && !(x.images && x.images.length)) ||
+      (!x.text && !(x.images && x.images.length) && !(x.files && x.files.length)) ||
       ((x.text || '').slice(0, 24) !== '' && settled.includes((x.text || '').slice(0, 24)))
     )))
   }
@@ -2611,6 +2644,7 @@ function itemNodeInner(s, item) {
         if (parsed.body) b.appendChild(el('div', 'qbody', parsed.body))
       } else if (item.text) b.innerHTML = linkifyText(voiceStripHint(item.text))  // 裸 URL 可点；换行由 pre-wrap 保留
       if (item.images) appendMessageImages(s, b, item.images)
+      if (item.files) appendMessageFiles(b, item.files)
       m.appendChild(b)
       // meta 行：时间 · 复制（右对齐）；失败态在此重试
       const meta = el('div', 'meta-row')
@@ -2623,7 +2657,7 @@ function itemNodeInner(s, item) {
         meta.appendChild(cp)
       }
       const uq = metaIcon('quote', '引用这条')
-      uq.onclick = () => quoteNow(s.id, '用户', item.text || '[图片]', { kind: 'message', key: quoteKeyOf(item), sel: 0 })
+      uq.onclick = () => quoteNow(s.id, '用户', item.text || (item.images && item.images.length ? '[图片]' : '[文件]'), { kind: 'message', key: quoteKeyOf(item), sel: 0 })
       meta.appendChild(uq)
       if (item.failed) {
         const r = el('span', 'retry-send', '发送失败 · 点按重试')
@@ -6475,7 +6509,7 @@ Mux.handlers.follow = (v, meta) => {
     const records = v.records || []
     for (const rec of records) foldEvent(s, rec.event || rec, undefined, { historical: true })
     for (const p of pend) {
-      if (!p.rpcId && !p.text && !(p.images && p.images.length)) continue   // 无身份也无内容的老幽灵：不再续命
+      if (!p.rpcId && !p.text && !(p.images && p.images.length) && !(p.files && p.files.length)) continue   // 无身份也无内容的老幽灵：不再续命
       if (p.rpcId && s.items.some((i) => i.rpcId === p.rpcId)) continue
       s.items.push(p)
     }
@@ -7908,6 +7942,8 @@ function route() {
   if (inlineRename) cancelCardRename(false)   // 离开列表前先收掉内联改名，别让编辑框跟着页面藏起来
   const h = location.hash || '#/'
   closeComposerExpand({ animate: false, focus: 'none' })
+  closeNewEditorExpand({ animate: false, focus: 'none' })
+  if (h !== '#/new' && newAttach.starting) cancelNewStart()
   ttsStop()   // 切走就别念了
   voiceStopAll()   // 语音模式同理：切走停播报/停录音
   // 离开会话：把「看到现在」记为已读（覆盖观看期间静默折叠进来的事件；正在运行的轮由 turn/end 实时记）
@@ -8036,6 +8072,227 @@ function initSheetDismiss(ovId, bodyId, close) {
 /* ================= 新会话 ================= */
 let newSel = null
 let newPreset = null
+/* ---- 新会话附件 + 全屏编辑 ----
+   图片：沿用会话 composer 的压缩管线，随 session/prompt 作为 image block 发送；
+   文件：走宿主 dsh-client-file-upload 的原始字节路由 /api/session/uploadFileBinary，
+         拿到该会话的 receiptId 后再随 session/prompt 以 {type:'file', receiptId} 发送。
+         上传必须在会话创建之后（receipt 按会话归属），所以先留在草稿里，点「开始会话」时先建会话再上传。 */
+const newAttach = {
+  images: [],        // fileToImage 结果 { mediaType, data, previewUrl, name, width, height }
+  files: [],         // { id, file, name, bytes, state: pending|uploading|ready|error, receiptId, progress, error }
+  starting: false,
+  runId: 0,          // 取消 / 换目标后作废在途 startSession
+  xhr: null,         // 当前上传 XHR（取消时 abort）
+  sessionId: null,   // 上传失败后重试复用的已建会话
+  sig: null,         // 该会话对应的目标签名（工作区/预设/模型）
+}
+/* 新会话输入区的近全屏编辑（与对话 composer 的展开同一套交互：顶栏收起 + 遮罩 + Esc）。 */
+let newEditorClosing = false
+let newEditorTimer = 0
+let newEditorToken = 0
+function newEditorIsExpanded() {
+  const wrap = $('#new-composer-wrap')
+  return !!(wrap && wrap.classList.contains('expanded'))
+}
+function syncNewEditorCount() {
+  const input = $('#new-input')
+  const count = $('#new-editor-count')
+  if (!input || !count) return
+  count.textContent = (input.textContent || '').replace(/\s/g, '').length + ' 字'
+}
+function openNewEditorExpand() {
+  const wrap = $('#new-composer-wrap')
+  const scrim = $('#new-composer-scrim')
+  const btn = $('#new-expand-btn')
+  const input = $('#new-input')
+  if (!wrap || !scrim || !btn) return
+  if (newEditorClosing) {
+    clearTimeout(newEditorTimer)
+    newEditorClosing = false
+    newEditorToken++
+  } else if (newEditorIsExpanded()) return
+  syncNewEditorCount()
+  wrap.classList.add('expanded')
+  scrim.classList.add('show')
+  btn.setAttribute('aria-expanded', 'true')
+  void wrap.offsetHeight
+  requestAnimationFrame(() => {
+    if (!newEditorIsExpanded() || newEditorClosing) return
+    wrap.classList.add('in')
+    setTimeout(() => {
+      if (!newEditorIsExpanded() || newEditorClosing) return
+      try { if (input) input.focus({ preventScroll: true }) } catch (e) {}
+    }, 80)
+  })
+  vibrate(6)
+}
+function closeNewEditorExpand(opts) {
+  opts = opts || {}
+  const wrap = $('#new-composer-wrap')
+  const scrim = $('#new-composer-scrim')
+  const btn = $('#new-expand-btn')
+  const input = $('#new-input')
+  if (!wrap || newEditorClosing || !newEditorIsExpanded()) return false
+  newEditorClosing = true
+  const token = ++newEditorToken
+  clearTimeout(newEditorTimer)
+  scrim.classList.remove('show')
+  wrap.classList.remove('in')
+  const finish = () => {
+    if (token !== newEditorToken) return
+    wrap.classList.remove('expanded')
+    if (btn) btn.setAttribute('aria-expanded', 'false')
+    newEditorClosing = false
+    if (opts.focus === 'input') {
+      try { if (input) input.focus({ preventScroll: true }) } catch (e) {}
+    } else if (opts.focus !== 'none' && btn) {
+      try { btn.focus({ preventScroll: true }) } catch (e) {}
+    }
+  }
+  if (opts.animate === false) finish()
+  else newEditorTimer = setTimeout(finish, 360)
+  return true
+}
+/* 新会话目标的签名：工作区 / 预设 / 模型任一变化，之前为上传失败而建的会话就不再是同一目标。 */
+function newDraftSignature() {
+  const m = newModelSel ? [newModelSel.provider, newModelSel.model, newModelSel.reasoningEffort || ''] : ''
+  return [newSel || '', newPreset || '', m].join('|')
+}
+function resetNewFileBinding() {
+  newAttach.sessionId = null
+  newAttach.sig = null
+  for (const f of newAttach.files) {
+    f.receiptId = null
+    f.attachmentId = null
+    f.serverName = null
+    f.state = 'pending'
+    f.progress = 0
+    f.error = null
+  }
+}
+function onNewDraftTargetChanged() {
+  if (newAttach.starting) cancelNewStart()
+  if (newAttach.sessionId || newAttach.files.some((f) => f.receiptId)) {
+    resetNewFileBinding()
+    renderNewAttachments()
+  }
+}
+/* 取消进行中的开始（点取消离开新建页 / 换目标）：作废在途 startSession 并停掉上传。 */
+function cancelNewStart() {
+  newAttach.runId++
+  const xhr = newAttach.xhr
+  newAttach.xhr = null
+  if (xhr) { try { xhr.abort() } catch (e) {} }
+  if (!newAttach.starting) return
+  newAttach.starting = false
+  for (const f of newAttach.files) if (f.state === 'uploading') { f.state = 'pending'; f.progress = 0 }
+  const btn = $('#start-btn')
+  if (btn) { btn.disabled = false; btn.textContent = '开始会话' }
+  renderNewAttachments()
+}
+function maxNewImages() {
+  for (const s of S.sessions.values()) if (s.imageLimits && s.imageLimits.maxImagesPerMessage) return s.imageLimits.maxImagesPerMessage
+  return 20
+}
+function newFileMeta(f) {
+  if (f.state === 'uploading') return '上传中' + (f.progress > 0 ? ' · ' + Math.round(f.progress * 100) + '%' : '…')
+  if (f.state === 'error') return '上传失败 · 再试会重传'
+  return fmtBytes(f.bytes) || '文件'
+}
+function renderNewAttachments() {
+  const strip = $('#new-attach-strip')
+  if (!strip) return
+  strip.textContent = ''
+  const total = newAttach.images.length + newAttach.files.length
+  strip.classList.toggle('show', total > 0)
+  newAttach.images.forEach((im, i) => {
+    const th = el('div', 'attach-thumb')
+    const img = el('img'); img.src = im.previewUrl; img.alt = im.name || '图片'
+    const rm = el('button', 'rm', '✕')
+    rm.type = 'button'
+    rm.setAttribute('aria-label', '移除图片' + (im.name ? '：' + im.name : ''))
+    rm.disabled = !!newAttach.starting
+    rm.onclick = () => { if (newAttach.starting) return; newAttach.images.splice(i, 1); renderNewAttachments() }
+    th.append(img, rm)
+    strip.appendChild(th)
+  })
+  newAttach.files.forEach((f, i) => {
+    const card = el('div', 'attach-file' + (f.state === 'error' ? ' failed' : ''))
+    const ext = extOf(f.name)
+    card.appendChild(el('span', 'ext-chip mini ' + extChipClass(ext), extLabel(ext)))
+    const mid = el('div', 'af-mid')
+    mid.appendChild(el('div', 'af-name', f.name || '文件'))
+    mid.appendChild(el('div', 'af-meta', newFileMeta(f)))
+    card.appendChild(mid)
+    const rm = el('button', 'rm', '✕')
+    rm.type = 'button'
+    rm.setAttribute('aria-label', '移除文件：' + (f.name || '文件'))
+    rm.disabled = !!newAttach.starting
+    rm.onclick = () => { if (newAttach.starting) return; newAttach.files.splice(i, 1); renderNewAttachments() }
+    card.appendChild(rm)
+    strip.appendChild(card)
+  })
+  const hint = $('#new-tools-hint')
+  if (hint) hint.textContent = total ? ('已添加 ' + total + ' 项') : '可添加图片或文件'
+  const ab = $('#new-attach-btn')
+  if (ab) ab.disabled = !!newAttach.starting
+}
+async function addNewFiles(fileList) {
+  const files = [...(fileList || [])]
+  if (!files.length) return
+  for (const f of files) {
+    if (/^image\/(png|jpeg|webp|gif)$/.test(f.type)) {
+      const maxN = maxNewImages()
+      if (newAttach.images.length >= maxN) { toast('最多 ' + maxN + ' 张图片', true); break }
+      try {
+        newAttach.images.push(await fileToImage(f))
+        renderNewAttachments()
+      } catch (err) { toast(err.message, true) }
+    } else {
+      // 其它一律作为原始文件：上传给当前会话，模型侧按附件处理（HEIC / PDF / Office / 压缩包…）
+      newAttach.files.push({
+        id: uuid(), file: f, name: f.name || '未命名文件', bytes: typeof f.size === 'number' ? f.size : 0,
+        state: 'pending', receiptId: null, attachmentId: null, serverName: null, progress: 0, error: null,
+      })
+      renderNewAttachments()
+    }
+  }
+  renderNewAttachments()
+}
+/* 原始字节上传：POST /api/session/uploadFileBinary?sessionId=…&name=…（application/octet-stream）。
+   宿主返回 { ok:true, value:{ receiptId, file:{ attachmentId, name, bytes } } }；失败走 { ok:false, error }。 */
+function uploadNewFile(sessionId, entry) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    newAttach.xhr = xhr
+    const q = new URLSearchParams({ sessionId })
+    if (entry.name) q.set('name', entry.name)
+    xhr.open('POST', '/api/session/uploadFileBinary?' + q.toString())
+    xhr.withCredentials = true
+    xhr.setRequestHeader('content-type', 'application/octet-stream')
+    xhr.upload.onprogress = (e) => {
+      if (newAttach.xhr !== xhr) return
+      entry.progress = e.lengthComputable && e.total > 0 ? Math.min(1, e.loaded / e.total) : 0
+      if (entry.state === 'uploading') renderNewAttachments()
+    }
+    const detach = () => { if (newAttach.xhr === xhr) newAttach.xhr = null }
+    xhr.onerror = () => { detach(); reject(new Error('网络错误')) }
+    xhr.onabort = () => { detach(); const err = new Error('已取消'); err.name = 'AbortError'; reject(err) }
+    xhr.onload = () => {
+      detach()
+      if (xhr.status === 404) { reject(new Error('当前宿主不支持上传文件，请升级 DSH')); return }
+      if (xhr.status === 401) { confirmAuthExpired(); reject(new Error('登录已过期，请重新登录')); return }
+      if (xhr.status !== 200) { reject(new Error('HTTP ' + xhr.status)); return }
+      let body
+      try { body = JSON.parse(xhr.responseText) } catch (e) { reject(new Error('上传响应无法解析')); return }
+      if (!body || !body.ok) { reject(new Error((body && body.error && body.error.message) || '上传失败')); return }
+      const value = body.value || {}
+      if (!value.receiptId) { reject(new Error('上传响应缺少凭据')); return }
+      resolve(value)
+    }
+    xhr.send(entry.file)
+  })
+}
 /* Agent 临时 worktree 不进新会话首屏：它们是 agent 的工作目录，不是用户项目。
    仍然保留在「更改工作区」面板的临时区里，需要时可选。 */
 function wsShortName(w) {
@@ -8102,6 +8359,7 @@ function renderNewWsList() {
     row.onclick = () => {
       newSel = w.workspaceId
       vibrate(8)
+      onNewDraftTargetChanged()
       closeNewWsPicker()
       renderNewWsPicker()
     }
@@ -8116,6 +8374,8 @@ function renderNewWsList() {
 async function renderNew() {
   const wrap = $('#new-ws-list')
   wrap.textContent = ''
+  renderNewAttachments()
+  syncNewEditorCount()
   if (!S.workspaces.length) await loadBase().catch(() => {})  // 工作区由 session/list 归并而来
   if (!S.workspaces.length) {
     wrap.appendChild(el('div', 'empty-state', '还没有工作区\n先在桌面端打开 DSH 并添加一个文件夹，或等列表同步完成'))
@@ -8126,6 +8386,8 @@ async function renderNew() {
   const choices = newWorkspaceChoices()
   if (!newSel || !choices.user.concat(choices.temp).find((w) => w.workspaceId === newSel)) newSel = choices.user[0].workspaceId
   renderNewWsPicker()
+  const startBtn = $('#start-btn')
+  if (startBtn && !newAttach.starting) { startBtn.disabled = false; startBtn.textContent = '开始会话' }
   // Agent 预设
   const prow = $('#preset-row')
   prow.textContent = ''
@@ -8147,7 +8409,7 @@ async function renderNew() {
   }
   for (const p of S.presets) {
     const chip = btnize(el('span', 'chip' + (p.id === newPreset ? ' sel' : ''), p.name))
-    chip.onclick = () => { newPreset = p.id; vibrate(8); prow.querySelectorAll('.chip').forEach((x) => x.classList.remove('sel')); chip.classList.add('sel') }
+    chip.onclick = () => { newPreset = p.id; vibrate(8); onNewDraftTargetChanged(); prow.querySelectorAll('.chip').forEach((x) => x.classList.remove('sel')); chip.classList.add('sel') }
     prow.appendChild(chip)
   }
   renderNewModelRow()
@@ -8208,6 +8470,7 @@ function openNewModelSheet() {
     const cur = newModelSel || cat.default || {}
     const apply = (g, mod, effort) => {
       newModelSel = { provider: g.id, model: mod.id, ...(effort ? { reasoningEffort: effort } : {}) }
+      onNewDraftTargetChanged()
       render(cat)
       renderNewModelRow()
     }
@@ -8234,55 +8497,131 @@ function prettyCreateError(e) {
   return m.replace(/^failed to create session "[^"]*":\s*(Error:\s*)?/, '')
 }
 async function startSession() {
-  const text = $('#new-input').textContent.trim()
+  if (newAttach.starting) return
+  const input = $('#new-input')
   const btn = $('#start-btn')
-  btn.disabled = true; btn.textContent = '创建中…'
+  const text = (input ? input.textContent : '').trim()
+  const images = newAttach.images.slice()
+  const files = newAttach.files.slice()
+  const runId = ++newAttach.runId
+  newAttach.starting = true
+  if (btn) btn.disabled = true
+  const addBtn = $('#new-attach-btn')
+  if (addBtn) addBtn.disabled = true
+  renderNewAttachments()
+  const setBtn = (label) => { if (btn && runId === newAttach.runId) btn.textContent = label }
   try {
+    if (S.connState !== 'online') { toast('当前离线，等待重连…', true); throw new Error('offline') }
     const ws = S.workspaces.find((w) => w.workspaceId === newSel)
     const loc = createLocator(ws, newSel)
-    let v
-    try {
-      v = await rpc('session/create', { request: { ...loc, ...(newPreset ? { agentPreset: newPreset } : {}) } })
-    } catch (e) {
-      // 注册表项过期（工作区已删除/改名）→ 退回用路径创建，别让用户卡在报错上
-      if (loc.workspaceId && ws && ws.path) {
-        v = await rpc('session/create', { request: { cwd: ws.path, ...(newPreset ? { agentPreset: newPreset } : {}) } })
-      } else throw e
+    const sig = newDraftSignature()
+    let sessionId = newAttach.sessionId && newAttach.sig === sig ? newAttach.sessionId : null
+    let created = false
+    if (!sessionId) {
+      setBtn('创建中…')
+      let v
+      try {
+        v = await rpc('session/create', { request: { ...loc, ...(newPreset ? { agentPreset: newPreset } : {}) } })
+      } catch (e) {
+        if (runId !== newAttach.runId) return
+        // 注册表项过期（工作区已删除/改名）→ 退回用路径创建，别让用户卡在报错上
+        if (loc.workspaceId && ws && ws.path) {
+          v = await rpc('session/create', { request: { cwd: ws.path, ...(newPreset ? { agentPreset: newPreset } : {}) } })
+        } else throw e
+      }
+      if (runId !== newAttach.runId) return
+      sessionId = v.sessionId
+      created = true
+      newAttach.sessionId = sessionId
+      newAttach.sig = sig
+      for (const f of newAttach.files) {
+        f.receiptId = null; f.attachmentId = null; f.serverName = null
+        f.state = 'pending'; f.progress = 0; f.error = null
+      }
     }
-    const s = sess(v.sessionId)
-    s.blank = !text
+    const s = sess(sessionId)
+    s.blank = !text && !images.length && !files.length
     s.createdHere = true  // 本机创建：即使为空也保留在列表里
-    if (newModelSel) {
+    if (created && newModelSel) {
       // 新会话选了模型：创建后立刻应用（首条消息就用它）；同时也会写全局默认（宿主语义）
-      try { await rpc('session/selectModel', { request: { sessionId: v.sessionId, provider: newModelSel.provider, model: newModelSel.model, ...(newModelSel.reasoningEffort ? { reasoningEffort: newModelSel.reasoningEffort } : {}) } }) } catch (e2) {}
+      try { await rpc('session/selectModel', { request: { sessionId, provider: newModelSel.provider, model: newModelSel.model, ...(newModelSel.reasoningEffort ? { reasoningEffort: newModelSel.reasoningEffort } : {}) } }) } catch (e2) {}
+      if (runId !== newAttach.runId) return
     }
     s.updatedAt = Date.now()
     if (ws && ws.path) s.cwd = ws.path
-    location.hash = '#/s/' + v.sessionId
-    if (text) {
-      $('#new-input').textContent = ''
-      await sendPrompt(v.sessionId, text)
+    // 文件上传必须隶属已建好的会话：上传失败的留在新建页（记住已建会话，重试不重复建、不重复传已成功的文件）
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i]
+      if (f.receiptId) continue
+      if (runId !== newAttach.runId) return
+      f.state = 'uploading'; f.progress = 0; f.error = null
+      setBtn('上传文件 ' + (i + 1) + '/' + files.length + '…')
+      renderNewAttachments()
+      let value
+      try {
+        value = await uploadNewFile(sessionId, f)
+      } catch (e) {
+        if (runId !== newAttach.runId) return
+        f.state = 'error'; f.progress = 0; f.error = e
+        renderNewAttachments()
+        toast('文件上传失败：' + ((e && e.message) || e), true)
+        return
+      }
+      if (runId !== newAttach.runId) return
+      f.receiptId = value.receiptId
+      f.attachmentId = (value.file && value.file.attachmentId) || null
+      f.serverName = (value.file && value.file.name) || f.name
+      if (value.file && typeof value.file.bytes === 'number') f.bytes = value.file.bytes
+      f.state = 'ready'; f.progress = 1
+      renderNewAttachments()
     }
+    const fileParts = files
+      .filter((f) => f.receiptId)
+      .map((f) => ({ receiptId: f.receiptId, name: f.serverName || f.name, bytes: f.bytes }))
+    // 清空新会话草稿（图片/文件对象已拷进 images/fileParts），再跳到已建会话。
+    // 用 replace 而不是 hash 赋值：替换掉 #/new 这条历史，系统/浏览器返回直接回首页而不是空白新建页。
+    newAttach.starting = false
+    newAttach.sessionId = null
+    newAttach.sig = null
+    newAttach.images = []
+    newAttach.files = []
+    if (btn) { btn.disabled = false; btn.textContent = '开始会话' }
+    if (addBtn) addBtn.disabled = false
+    if (input) input.textContent = ''
+    renderNewAttachments()
+    syncNewEditorCount()
+    closeNewEditorExpand({ animate: false, focus: 'none' })
+    location.replace('#/s/' + sessionId)
+    if (text || images.length || fileParts.length) sendPrompt(sessionId, text, images, null, undefined, fileParts)
   } catch (e) {
-    toast('创建失败：' + prettyCreateError(e), true)
+    if (runId !== newAttach.runId) return
+    if (!(e && e.message === 'offline')) toast('创建失败：' + prettyCreateError(e), true)
   } finally {
-    btn.disabled = false; btn.textContent = '开始会话'
+    if (runId === newAttach.runId) {
+      newAttach.starting = false
+      if (btn) { btn.disabled = false; btn.textContent = '开始会话' }
+      const ab = $('#new-attach-btn')
+      if (ab) ab.disabled = false
+      renderNewAttachments()
+    }
   }
 }
 
 /* ================= 发消息 / 停止 ================= */
 /* reuseRpcId：失败重试时沿用首次的 requestId —— 宿主按 requestId 幂等去重，
  * 换新 id 等于放弃去重：首次其实已被受理、只是回包迟到时，重试会让同一条指令真的执行两遍 */
-async function sendPrompt(id, text, images, forceMode, reuseRpcId) {
+async function sendPrompt(id, text, images, forceMode, reuseRpcId, fileParts) {
   const s = sess(id)
   const ro = subagentReadonly(s)
   if (ro) { toast(ro.title + '：' + ro.body, true); return }
   const rpcId = reuseRpcId || uuid()
-  const item = { kind: 'user', text: text || '', images: images && images.length ? images : null, time: Date.now(), pending: true, failed: false, rpcId }
+  const files = (fileParts || []).filter((f) => f && f.receiptId).map((f) => ({ name: f.name || '文件', bytes: f.bytes || 0 }))
+  const item = { kind: 'user', text: text || '', images: images && images.length ? images : null, files: files.length ? files : null, fileParts: fileParts && fileParts.length ? fileParts : null, time: Date.now(), pending: true, failed: false, rpcId }
   s.items.push(item)
   s.updatedAt = Date.now()
-  s.lastPreview = text || '[图片]'
-  s.lastPrompt = previewText(text) || '[图片]'
+  const attachPreview = (images && images.length) ? '[图片]' : (files.length ? '[文件]' : '')
+  s.lastPreview = text || attachPreview
+  s.lastPrompt = previewText(text) || attachPreview
   if (!s.running) s.livePreview = ''   // 空闲发新消息=新一轮；旧回复不能挂在新提问下面
   prevDirtyMark(id)   // 预览现在停在提问文本上；回答落地（follow 折叠或后台补拉）后清除
   s.follow = true  // 自己发消息：必然想看到最新
@@ -8293,6 +8632,7 @@ async function sendPrompt(id, text, images, forceMode, reuseRpcId) {
   const content = []
   if (text) content.push({ type: 'text', text })
   for (const im of images || []) content.push({ type: 'image', mediaType: im.mediaType, data: im.data, name: im.name })
+  for (const f of fileParts || []) if (f && f.receiptId) content.push({ type: 'file', receiptId: f.receiptId })
   try {
     // 运行中：按「运行中发送」设置（默认排队，与桌面一致）；长按发送可本次反向（forceMode）。
     // 宿主判定不可 steer 时自动降级排队——running 状态过期不该让用户的消息卡住
@@ -8346,7 +8686,7 @@ async function sendPrompt(id, text, images, forceMode, reuseRpcId) {
 function retrySend(s, item) {
   const i = s.items.indexOf(item)
   if (i >= 0) s.items.splice(i, 1)
-  sendPrompt(s.id, item.text, item.images, null, item.rpcId)  // 沿用原 id：宿主幂等去重，避免双发
+  sendPrompt(s.id, item.text, item.images, null, item.rpcId, item.fileParts)  // 沿用原 id：宿主幂等去重，避免双发
 }
 async function cancelSession(id) {
   const s = S.sessions.get(id)
@@ -9670,9 +10010,30 @@ function buildShell() {
       <div class="ws-group" id="new-model-h"></div>
       <div id="new-model-row"></div>
       <div class="ws-group" id="new-input-h"></div>
-      <div class="new-input" id="new-input" contenteditable data-ph="帮我把 …" aria-label="首条消息"></div>
-      <button class="start-btn" id="start-btn">开始会话</button>
+      <div class="new-composer-wrap" id="new-composer-wrap">
+        <div class="composer-head" id="new-composer-head">
+          <button class="composer-collapse" id="new-editor-collapse" type="button" aria-label="收起输入框" aria-controls="new-composer-wrap">
+            <span class="ic-slot" data-ic="chevDown"></span><span>收起</span>
+          </button>
+          <span class="composer-head-title">新会话</span>
+          <span class="composer-count" id="new-editor-count"></span>
+        </div>
+        <div class="attach-strip new-attach-strip" id="new-attach-strip"></div>
+        <div class="new-input-card" id="new-input-card">
+          <div class="new-input" id="new-input" contenteditable data-ph="帮我把 …" aria-label="首条消息"></div>
+          <div class="new-input-tools">
+            <button class="c-btn new-attach-btn" id="new-attach-btn" type="button" aria-label="添加图片或文件"><span class="ic-slot" data-ic="plus"></span></button>
+            <input type="file" id="new-file-input" multiple style="display:none" aria-label="选择图片或文件">
+            <span class="new-tools-hint" id="new-tools-hint">可添加图片或文件</span>
+            <button class="new-exp-btn" id="new-expand-btn" type="button" aria-label="全屏编辑首条消息" aria-expanded="false" aria-controls="new-composer-wrap">
+              <span class="ic-slot" data-ic="expand"></span><span>全屏</span>
+            </button>
+          </div>
+        </div>
+        <button class="start-btn" id="start-btn" type="button">开始会话</button>
+      </div>
     </div>
+    <div class="composer-scrim" id="new-composer-scrim" aria-hidden="true"></div>
   </div>
   <div class="sheet-overlay" id="sheet-overlay">
     <div class="sheet sess-sheet" role="dialog" aria-label="会话设置">
@@ -9860,10 +10221,33 @@ function buildShell() {
   $('#q-scrim').addEventListener('click', () => closeQDrawer())
   $('#sheet-overlay').addEventListener('click', (e) => { if (e.target.id === 'sheet-overlay') closeSheet() })
   $('#sheet-close').onclick = () => closeSheet()
-  $('#new-cancel').onclick = () => { location.hash = '#/' }
+  $('#new-cancel').onclick = () => { cancelNewStart(); location.hash = '#/' }
   $('#fab-new').onclick = () => { vibrate(8); S.todoMode = false; location.hash = '#/new'; updateTabs() }
   $('#todo-chip').onclick = () => { vibrate(8); S.todoMode = !S.todoMode; renderList(); refreshBadges(); updateTabs() }
-  $('#start-btn').onclick = startSession
+  onTap($('#start-btn'), () => startSession())   // 键盘弹起时合成 click 可能被吞：touchend 即触发
+  // 新会话：附件（图片压缩 / 原始文件留给创建后上传）+ 全屏编辑
+  const newInputEl = $('#new-input')
+  newInputEl.addEventListener('input', () => syncNewEditorCount())
+  newInputEl.addEventListener('paste', (e) => {
+    const cd = e.clipboardData || window.clipboardData
+    const imgs = cd && cd.files ? [...cd.files].filter((f) => /^image\//.test(f.type)) : []
+    e.preventDefault()
+    if (imgs.length) { addNewFiles(imgs); return }
+    const plain = cd ? cd.getData('text/plain') : ''
+    document.execCommand('insertText', false, plain)
+  })
+  newInputEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.isComposing) { e.preventDefault(); startSession() }
+  })
+  onTap($('#new-attach-btn'), () => { if (!newAttach.starting) $('#new-file-input').click() })
+  $('#new-file-input').addEventListener('change', async (e) => {
+    const files = [...(e.target.files || [])]
+    e.target.value = ''
+    await addNewFiles(files)
+  })
+  onTap($('#new-expand-btn'), () => openNewEditorExpand())
+  onTap($('#new-editor-collapse'), () => closeNewEditorExpand())
+  onTap($('#new-composer-scrim'), () => { if (newEditorIsExpanded()) closeNewEditorExpand() })
   initPtr($('#list-scroll'))
   initSwipeBack()
   initSheetDrag()
@@ -11316,7 +11700,8 @@ document.addEventListener('keydown', (e) => {
 })
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape' || e.defaultPrevented) return
-  if (closeComposerExpand()) e.preventDefault()
+  if (closeNewEditorExpand()) e.preventDefault()
+  else if (closeComposerExpand()) e.preventDefault()
 })
 /* 调试/端到端验证钩子：真实验证需要触达闭包内部（如主动断开 WS 走真实重连路径）。
    页面脚本本就同源同权，不构成新的暴露面。 */
