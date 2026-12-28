@@ -45,11 +45,11 @@ If you want Android system notifications and certificate-pinned device pairing, 
 - 🎯 **Goal management**: banner + action panel (pause / resume / edit / delete) with timeline markers
 - 🖼️ **Images**: sending — camera / photo library / clipboard paste, auto-compressed to the model's limits; receiving — multi-image messages pick a layout by count (1 at full ratio / 2 side by side / 3 one-large-two-small / 4+ in a 2×2 grid with +N from the fifth), and tapping opens a gallery with swipe / arrow paging, double-tap or button zoom & pan, and system share / save
 - 🔐 **In-app re-login**: when auth expires, paste the `dsh web` startup link (or bare token) to mint a fresh login inside the app — no reinstall needed despite iOS home-screen apps having an isolated cookie jar from Safari; a 401 from the host mid-hot-reload is no longer mistaken for an expired login — it is re-checked first, and the banner clears itself once the connection is back
-- ➕ New sessions with agent-preset picker
+- ➕ **New sessions**: agent-preset picker, a full-screen editor for the first message, and image / raw-file attachments (files upload against the newly created session and go out with the first prompt); creating a session replaces the new-session history entry, so Back returns to the home list
 - 📳 Haptics, dark/light themes, draft autosave per session, connection-status pill with manual reconnect
 - ⚙️ Desktop GUI gets a *Settings → 手机端* entry showing the phone URL + copy button (no typing URLs on a phone keyboard)
 
-The full UX audit trail lives in [docs/AUDIT.md](docs/AUDIT.md) — 174 items, all fixed, each with the root cause.
+The full UX audit trail lives in [docs/AUDIT.md](docs/AUDIT.md) — 175 items, all fixed, each with the root cause.
 
 ## Quick start
 

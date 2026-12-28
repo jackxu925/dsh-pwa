@@ -542,6 +542,17 @@ html.light .empty-state .empty-clear { color: var(--info); }
 .msg-img { max-width:min(70vw, 320px); border-radius:14px; display:block; cursor:zoom-in; }
 .msg.user .msg-img { margin-top:4px; }
 .msg-img[role="button"] { outline-offset:3px; }
+/* 消息里的文件附件卡（新会话首条消息可带原始文件；宿主没有客户端读文件字节的接口，仅展示） */
+.msg-files { display:flex; flex-direction:column; gap:6px; margin-top:6px; max-width:min(76vw, 320px); }
+.bubble > .msg-files:first-child { margin-top:0; }
+.msg-file { display:flex; align-items:center; gap:8px; width:100%; min-width:0; max-width:280px; padding:8px 10px; border-radius:12px; background:var(--bg-card); border:.5px solid var(--line); text-align:left; }
+.msg.user .msg-file { background:rgba(255,255,255,.14); border-color:rgba(255,255,255,.2); }
+.msg-file .mf-mid { flex:1; min-width:0; display:flex; flex-direction:column; gap:1px; }
+.msg-file .mf-name { font-size:13px; font-weight:600; color:var(--text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.msg-file .mf-meta { font-size:10.5px; color:var(--text-3); font-variant-numeric:tabular-nums; white-space:nowrap; }
+.msg.user .msg-file .mf-name { color:#fff; }
+.msg.user .msg-file .mf-meta { color:rgba(255,255,255,.72); }
+.msg.user .msg-file .ext-chip { background:rgba(255,255,255,.22); color:#fff; }
 /* 图片加载失败占位（可点按重试） */
 .img-fail {
   display:block; margin-top:4px; padding:14px 18px;
@@ -933,6 +944,23 @@ html.light .tool-trunc { color:#9a4a06; }
 .attach-strip.show { display:flex; }
 .attach-thumb { position:relative; width:56px; height:56px; flex:none; }
 .attach-thumb img { width:56px; height:56px; object-fit:cover; border-radius:10px; display:block; }
+/* 新会话待发文件卡（原始文件，选完先留在草稿里，创建会话后上传） */
+.attach-file {
+  position:relative; height:56px; flex:none; min-width:150px; max-width:230px;
+  display:flex; align-items:center; gap:8px; padding:8px 24px 8px 8px;
+  background:var(--bg-card); border:.5px solid var(--line); border-radius:12px;
+}
+.attach-file .af-mid { flex:1; min-width:0; display:flex; flex-direction:column; gap:2px; }
+.attach-file .af-name { font-size:12.5px; font-weight:600; color:var(--text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.attach-file .af-meta { font-size:10.5px; color:var(--text-3); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-variant-numeric:tabular-nums; }
+.attach-file.failed { border-color:rgba(255,69,58,.5); }
+.attach-file.failed .af-meta { color:var(--red); }
+.attach-file .rm {
+  position:absolute; top:-6px; right:-6px; width:20px; height:20px; border-radius:50%;
+  background:var(--red); color:#fff; border:none; font-size:11px; line-height:1;
+}
+.attach-file .rm::after { content:''; position:absolute; inset:-12px; }
+.attach-thumb .rm:disabled, .attach-file .rm:disabled { opacity:.4; }
 /* ---- 触控热区：小控件用透明 ::after 扩到 ≥44px，不改视觉尺寸 ---- */
 .attach-thumb .rm, .tool-head .meta-ico.think, .code-copy, .cmd-more, .think-close, .meta-ico,
 .seg-btn, .todo-chip, .c-btn, .composer .send, .tool-copy2, .st-x { position:relative; }
@@ -965,11 +993,55 @@ html.light .tool-trunc { color:#9a4a06; }
 .preset-row { display:flex; gap:8px; padding:2px 16px 6px; flex-wrap:wrap; max-width:780px; margin:0 auto; width:100%; }
 .start-btn { margin:16px; padding:15px 0; border:none; border-radius:15px; background:var(--accent-fill); color:#fff; font-size:16px; font-weight:700; width:calc(100% - 32px); max-width:748px; }
 .start-btn:disabled { opacity:.4; }
-.new-input { margin:0 12px; background:var(--bg-card); border:.5px solid var(--line); border-radius:15px; padding:13px 15px; min-height:90px; font-size:16px; color:var(--text); outline:none; max-width:756px; }
+.new-composer-wrap { display:flex; flex-direction:column; min-width:0; }
+.new-input-card { width:calc(100% - 24px); margin:0 12px; background:var(--bg-card); border:.5px solid var(--line); border-radius:15px; max-width:756px; display:flex; flex-direction:column; min-width:0; }
+.new-input { margin:0; background:transparent; border:none; border-radius:0; padding:13px 15px 4px; min-height:84px; font-size:16px; line-height:1.5; color:var(--text); outline:none; max-width:none; overflow-wrap:anywhere; }
 .new-input:empty::before { content:attr(data-ph); color:var(--text-3); }
+.new-input:focus-visible { outline:none; }
+.new-input-card:focus-within { border-color:rgba(59,130,246,.55); }
+.new-input-tools { display:flex; align-items:center; gap:8px; padding:0 8px 8px; min-height:42px; }
+.new-input-tools .c-btn { position:relative; width:34px; height:34px; flex:none; border-radius:50%; border:none; background:var(--bg-card-2); color:var(--text-2); display:flex; align-items:center; justify-content:center; }
+.new-input-tools .c-btn::after { content:''; position:absolute; inset:-5px; }
+.new-input-tools .c-btn:disabled { opacity:.4; }
+.new-tools-hint { flex:1; min-width:0; font-size:12px; color:var(--text-3); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.new-exp-btn {
+  position:relative; display:inline-flex; align-items:center; gap:4px;
+  height:32px; min-height:32px; flex:none; padding:0 11px 0 8px;
+  border:none; border-radius:16px; background:var(--bg-card-2); color:var(--text-2);
+  font-family:var(--font); font-size:12px; font-weight:600; cursor:pointer;
+}
+.new-exp-btn::after { content:''; position:absolute; inset:-6px; }
+.new-exp-btn:hover { background:var(--bg-card); color:var(--text); }
+.new-exp-btn:active { transform:scale(.95); }
+.new-exp-btn:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.new-exp-btn .ic-slot { width:16px; height:16px; }
+.new-attach-strip { padding:0 12px 8px; max-width:780px; margin:0 auto; width:100%; }
+/* 展开：与对话 composer 同款近全屏编辑（顶栏收起 + 遮罩 + Esc）；起始输入框本体转为全屏编辑区 */
+.new-composer-wrap.expanded {
+  position:absolute; left:0; right:0; bottom:0; z-index:60;
+  height:calc(100% - 22px); margin:0; padding:0;
+  background:var(--bg-elev);
+  border-top:.5px solid var(--line);
+  border-radius:26px 26px 0 0;
+  box-shadow:0 -24px 70px rgba(0,0,0,.62), inset 0 1px 0 rgba(255,255,255,.06);
+  overflow:hidden;
+  transform:translateY(100%);
+  transition:transform .34s var(--ease-drawer);
+}
+.new-composer-wrap.expanded.in { transform:none; }
+.new-composer-wrap.expanded .composer-head { display:flex; }
+.new-composer-wrap.expanded .new-attach-strip { flex:none; padding:8px 12px 6px; max-width:none; }
+.new-composer-wrap.expanded .new-input-card { flex:1; min-height:0; margin:0; max-width:none; width:100%; border:none; border-radius:0; background:transparent; }
+.new-composer-wrap.expanded .new-input { flex:1; min-height:0; width:100%; max-width:none; padding:18px 20px 12px; overflow-y:auto; line-height:1.65; font-size:16px; }
+.new-composer-wrap.expanded .new-input-tools { flex:none; padding:0 12px 4px; }
+.new-composer-wrap.expanded .new-tools-hint { display:none; }
+.new-composer-wrap.expanded .new-exp-btn { display:none; }
+.new-composer-wrap.expanded .start-btn { flex:none; width:auto; max-width:none; margin:8px 12px calc(10px + env(safe-area-inset-bottom, 0px)); padding:14px 0; }
 @media (min-width: 700px) {
-  .pick-ws, .new-input, .start-btn { margin-left:auto; margin-right:auto; }
+  .pick-ws, .new-input-card, .start-btn { margin-left:auto; margin-right:auto; }
   .start-btn { display:block; }
+  .new-composer-wrap.expanded .new-input-card { margin-left:0; margin-right:0; }
+  .new-composer-wrap.expanded .start-btn { margin-left:12px; margin-right:12px; }
 }
 
 /* 模型选择器（两栏式）：左＝模型清单，右＝选中模型的思考强度；
@@ -1073,7 +1145,7 @@ html.light .tool-trunc { color:#9a4a06; }
   .caret, .badge .b-dot, .queue-chip .q-dot { animation: none; }
   .sk-bubble { animation: none; }
   .sheet, .sheet-overlay, .toast, .ptr, .tool-chev, .tool-run-chev, .new-msg-pill, .img-viewer, .ig-stage img, .ig-btn { transition: none; }
-  .composer-wrap.expanded, .composer-scrim { transition: none; }
+  .composer-wrap.expanded, .new-composer-wrap.expanded, .composer-scrim { transition: none; }
   .spinner { animation-duration: 1.6s; }
 }
 
@@ -1106,6 +1178,10 @@ html.light .session-card .s-ws { background:rgba(15,23,42,.06); }  /* 原白纱�
 html.light .composer-wrap { background:rgba(255,255,255,.93); }
 html.light .composer-scrim { background: rgba(15, 23, 42, .28); }
 html.light .composer-wrap.expanded {
+  background: var(--bg-elev);
+  box-shadow: 0 -24px 70px rgba(15, 23, 42, .18), inset 0 1px 0 rgba(255, 255, 255, .9);
+}
+html.light .new-composer-wrap.expanded {
   background: var(--bg-elev);
   box-shadow: 0 -24px 70px rgba(15, 23, 42, .18), inset 0 1px 0 rgba(255, 255, 255, .9);
 }
