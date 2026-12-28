@@ -294,14 +294,26 @@
 |---|------|------|------|
 | 172 | 用户反馈：对话列表页里正在运行中的对话应该一直自动刷新，首页才能一直看到最新动态；并问现在是不是已经这样了 | 根因：#158 的运行中卡片只在 `api-session/activity` 时补拉，而宿主这个通知只在「用户发言」时发（`session/event` 过滤 `user/message`），Agent 执行中的 assistant / 工具事件不触发——整轮里卡片停在旧文字或「正在思考…」，直到轮结束或手动下拉。修：首页可见、在线、有运行中会话时，每 ~3s 用 `session/list` + 本轮尾部 `session/page` 补拉（文字不变不重绘）；进入会话、切后台、断线、没有运行中会话时停；回首页立即补一拍；卡片 ⋯ 菜单 / 长按预览 / 内联改名期间跳过列表重建，交互结束后的下一拍落地；`_liveFetching` 改 `finally` 复位，防交互守卫的提前 return 把补拉永久卡死。实测真实 `web/app.js` + stub 宿主（合成运行中会话）：`origin/main` @ `9d5e5fb` 静默提交第二段 6.5s 后卡片仍停在第一段（page 1 次），修复后自动到第二段（page 2 次）；activity 旧路径仍工作；菜单 / 预览期间不重建、关闭后补到第四 / 第五段；进入会话 6s 无首页请求，回列表恢复（list 13→15），会话结束自动停（list 17→17）；零 pageerror；`node --check web/app.js`、`node test/smoke.mjs` 通过。对照证据 `docs/evidence/live-list-refresh-2026-12/` | ✅ |
 
-## 第十七轮（2026-12-05 · 引用上限放宽 + 原文高亮/编号气泡）
+## 第十七轮（2026-12-27 · 思考 / 流式输出时上下滑动对话区不再抖动）
 
 | # | 问题 | 修法 | 状态 |
 |---|------|------|------|
-| 173 | 用户反馈：引用最多 6 条，想放宽；多条引用时输入区横滑 chips 看不到全部，发出后引用块又把正文顶走。用户进一步明确想要 Codex 式交互：被引用片段在原文中高亮，旁边编号气泡，点气泡看/改注解或删除 | 上限 6→12；输入区只留一条总览（N/12 + 原文总字数，>8000 字变橙并 toast 提醒），点总览定位第一条；引用从横向 chips 改为原文锚点：选区记录消息 key + 文本偏移/精确文本，聊天重建后按锚点重新包 `<mark>` 并挂编号气泡（工具整条引用用卡片描边 + 头部气泡），点气泡打开原注解面板（标题显示 N/M），保存/删除后自动重排；同一条原文不重复引用；发出后的消息 >2 条引用默认折叠为「引用 N 条 · k 条注解」，展开后长段落可逐条展开全文。纯客户端，发送/回读协议和 `> [来源]` 文本格式不变。实测（真实 app + stub 宿主，390×844 深/浅、320 窄屏）：5 条混排高亮/编号/总览、点气泡改注解、删除后编号重排、聊天重建后高亮恢复、超长提醒、12 条上限、重复引用去重、>2 条折叠/展开/全文、零 pageerror；`node --check web/app.js`、`node test/smoke.mjs` 通过。对照证据 `docs/evidence/quote-inline-2026-12/` | ✅ |
+| 173 | 用户反馈：当一个对话里有「正在思考」的时候，上下滑动对话框会出现非常强的抖动 | 根因两条：① `follow` 只在 scroll 事件里离底超过 120px 才置 false，而思考/输出的流式增量在 follow 为真时每来一段就 `scrollTop = scrollHeight` 钉底——用户刚开始上滑（不足 120px）就被下一段抢回底部，手指/惯性还在滑，位置反复翻转（Before 实测 300px 触摸上滑只前进 20px、翻转 29 次、总行程 570px、松手弹回底部）；② 事件路径 `assistant/chunk` 每段增量还 `scheduleRender` 整表重建（~80ms 一次），清空重建打断滚动并让旧消息重播 `msgin` 动画（42 次反向 / 592px / 只前进 22px）。修：① 以真实输入事件（touchstart/move/end/cancel + wheel）认定「用户正在滚动」：手势期间 `scrollBottom` 不写 `scrollTop`（`hard` 只留给 forceScroll 的强制落底）；用户滚动时离开底部（gap>4）立刻 follow=false、真正回到底部才恢复，程序化/排版滚动保留 120px 迟滞；手势中 `renderChat` 改走元素锚点；② `assistant/chunk` 不再 `scheduleRender`（foldEvent→renderLive 已就地更新，block-end 补 renderLive），只在 assistant/message 等结构性事件重建。实测真实 `web/app.js` + stub 宿主（合成 24 条会话 + 25ms 思考流，390×844 浅色；Before = `origin/main` @ `479fd62`）：实时流 Before 29 次反向 / 570px / 只前进 20px → After 0 次 / 单调 285px / 停在 gap 285 并出现「↓ 新消息」；事件流 Before 42 次 / 592px / 22px → After 0 次 / 285px；滚动中 3 次 step/start 整表重建锚点位移 0–1px；底部无触摸继续跟随 gap 0；滑回底部恢复跟随且回复 3318→4783px 增长持续吸底；无思考时上滑 gap 185 不变；滚轮上滑 240px / 0 反向；深色整轮 10/10；断连重连回归套件 12/12；零 pageerror；`node --check web/app.js`、`node test/smoke.mjs` 通过。限制：Chromium 390×844 触摸事件 + stub 宿主，非真机 iPhone 复采。对照证据 `docs/evidence/scroll-jitter-thinking-2026-12/` | ✅ |
 
-## 第十八轮（2026-12-27 · 引用注解保存丢内容）
+## 第十八轮（2026-12-27 · 对话回复里的 Markdown 列表渲染）
 
 | # | 问题 | 修法 | 状态 |
 |---|------|------|------|
-| 174 | 用户反馈（真机）：给引用写注解、键盘拉起时直接点「保存注解」，有时注解内容丢失 | 根因：`#quote-save` 的 click 发生在输入框 blur 之后；iOS 收起键盘 / 输入法提交时 contenteditable 可能在这段时间丢掉组字尾巴甚至全部内容，`editableText()` 读回空串或残句再关单。修：① `input` / `compositionupdate` / `compositionend` 持续记 `noteDraft`；② 保存按钮的 `pointerdown` / `touchstart` / `mousedown`（都在 blur 之前）快照 `noteAtDown`；③ 保存时以 DOM 为准，DOM 为空或只剩 blur 前文本的较短前缀时回退到快照；输入法提交成更短但不同的文本（`nihao`→`你好`）仍以 DOM 为准；④ 保存 / 关闭 / 删除时主动 blur 注解框收起键盘。实测（真实 `web/app.js` + stub 宿主，Chromium 390×844 深色）：在 `#quote-note` blur 时清空或截断末尾 3 字模拟 iOS 丢内容，修复前分别保存为空 / 残句，修复后均保留全文；`nihao`→`你好` 提交仍保存「你好」；正常多行、空注解、关闭、删除回归通过；零 pageerror；`node --check web/app.js`、`node test/smoke.mjs` 通过。对照证据 `docs/evidence/quote-note-save-2026-12/`；iOS 真机输入法时序未复采 | ✅ |
+| 174 | 用户反馈：DSHPWA 里回话中的 bullet points（Markdown 无序列表）显示有错乱，没有按列表效果显示 | 根因：`md()` 的列表只认行首、单层，且遇到空行就 flush。① 缩进子 bullet（`1. xxx` 下的 `- yyy`）匹配不到，变成带字面 `- ` 的段落，且因父列表尚未 flush 而先被写入 HTML，视觉上跑到父列表项前面；② 列表项之间隔空行的松散列表被拆成多个 `<ol>`，编号全部从 1 重新开始；③ 列表项的缩进续行（两空格硬换行后的下一行）匹配不到，列表被截断、续行另起段落；④ 引用块只匹配 `>`，而 `linkifyRaw` 已把 `>` 转义成 `&gt;`，于是原样显示 `>`。修：列表改为按缩进维护栈，子列表关闭时拼进上一个 `<li>`（支持 `-`/`*`/`+` 与有序列表）；松散列表的空行不再打断同一列表（编号连续）；缩进续行并入当前 `<li>`；引用块兼容 `&gt;` 并合并连续行；带缩进的代码块占位行仍按代码块输出，避免把占位数字当续行。实测真实 `web/app.js` + stub 宿主（合成回复含顶层 bullet、3 个松散编号项 + 6 个缩进子 bullet、bullet 内硬换行续行、引用块；390×844 深/浅；Before = `origin/main` @ `ec58662`）：`<ol>` 3→1、嵌套列表 0→3、`<blockquote>` 0→1、含字面 `-` 的段落 3→0、`<li>` 8→14；320×568 下嵌套列表正常换行、无横向溢出；用户贴出的原始回复也在本地 stub 上验证通过（未提交截图）；400 条本地助手消息旧/新渲染差分 0 处非预期变化；零 pageerror；`node --check web/app.js`、`node test/smoke.mjs` 通过。限制：Chromium stub 宿主渲染，非 iOS WebKit 真机复采。对照证据 `docs/evidence/markdown-lists-2026-12/` | ✅ |
+
+## 第十九轮（2026-12-05 · 引用上限放宽 + 原文高亮/编号气泡）
+
+| # | 问题 | 修法 | 状态 |
+|---|------|------|------|
+| 175 | 用户反馈：引用最多 6 条，想放宽；多条引用时输入区横滑 chips 看不到全部，发出后引用块又把正文顶走。用户进一步明确想要 Codex 式交互：被引用片段在原文中高亮，旁边编号气泡，点气泡看/改注解或删除 | 上限 6→12；输入区只留一条总览（N/12 + 原文总字数，>8000 字变橙并 toast 提醒），点总览定位第一条；引用从横向 chips 改为原文锚点：选区记录消息 key + 文本偏移/精确文本，聊天重建后按锚点重新包 `<mark>` 并挂编号气泡（工具整条引用用卡片描边 + 头部气泡），点气泡打开原注解面板（标题显示 N/M），保存/删除后自动重排；同一条原文不重复引用；发出后的消息 >2 条引用默认折叠为「引用 N 条 · k 条注解」，展开后长段落可逐条展开全文。纯客户端，发送/回读协议和 `> [来源]` 文本格式不变。实测（真实 app + stub 宿主，390×844 深/浅、320 窄屏）：5 条混排高亮/编号/总览、点气泡改注解、删除后编号重排、聊天重建后高亮恢复、超长提醒、12 条上限、重复引用去重、>2 条折叠/展开/全文、零 pageerror；`node --check web/app.js`、`node test/smoke.mjs` 通过。对照证据 `docs/evidence/quote-inline-2026-12/` | ✅ |
+
+## 第二十轮（2026-12-27 · 引用注解保存丢内容）
+
+| # | 问题 | 修法 | 状态 |
+|---|------|------|------|
+| 176 | 用户反馈（真机）：给引用写注解、键盘拉起时直接点「保存注解」，有时注解内容丢失 | 根因：`#quote-save` 的 click 发生在输入框 blur 之后；iOS 收起键盘 / 输入法提交时 contenteditable 可能在这段时间丢掉组字尾巴甚至全部内容，`editableText()` 读回空串或残句再关单。修：① `input` / `compositionupdate` / `compositionend` 持续记 `noteDraft`；② 保存按钮的 `pointerdown` / `touchstart` / `mousedown`（都在 blur 之前）快照 `noteAtDown`；③ 保存时以 DOM 为准，DOM 为空或只剩 blur 前文本的较短前缀时回退到快照；输入法提交成更短但不同的文本（`nihao`→`你好`）仍以 DOM 为准；④ 保存 / 关闭 / 删除时主动 blur 注解框收起键盘。实测（真实 `web/app.js` + stub 宿主，Chromium 390×844 深色）：在 `#quote-note` blur 时清空或截断末尾 3 字模拟 iOS 丢内容，修复前分别保存为空 / 残句，修复后均保留全文；`nihao`→`你好` 提交仍保存「你好」；正常多行、空注解、关闭、删除回归通过；零 pageerror；`node --check web/app.js`、`node test/smoke.mjs` 通过。对照证据 `docs/evidence/quote-note-save-2026-12/`；iOS 真机输入法时序未复采 | ✅ |
