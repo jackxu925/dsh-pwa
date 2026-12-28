@@ -1291,21 +1291,17 @@ html.light .q-handle { background:rgba(240,242,246,.8); color:#4b5563; }
 .ts-route .ri { width:22px; height:22px; border-radius:7px; background:var(--accent-soft); color:var(--info); display:flex; align-items:center; justify-content:center; font-size:10px; font-weight:700; flex:none; }
 html.light .stat-pill { background:rgba(15,23,42,.04); }
 
-.quote-strip { display:none; padding:7px 12px 2px; }
-.quote-strip.show { display:block; }
-/* 引用总览条：只显示条数/原文总字数，点按定位第一条；不再铺横向 chips */
-.quote-sum { width:100%; display:flex; align-items:center; gap:9px; padding:8px 10px; border-radius:12px; background:var(--bg-card); border:1px solid rgba(59,130,246,.35); font-family:var(--font); text-align:left; cursor:pointer; }
-.quote-sum:active { background:var(--bg-card-2); }
-.quote-sum .qs-ic { flex:none; width:22px; height:22px; border-radius:7px; background:var(--accent-soft); color:var(--info); display:flex; align-items:center; justify-content:center; }
-.quote-sum .qs-ic svg { width:13px; height:13px; display:block; }
-.quote-sum .qs-main { flex:1; min-width:0; display:flex; flex-direction:column; gap:1px; }
-.quote-sum .qs-main b { font-size:12px; font-weight:700; color:var(--text); }
-.quote-sum .qs-main small { font-size:10.5px; color:var(--text-3); }
-.quote-sum .qs-go { flex:none; font-size:11px; font-weight:600; color:var(--info); }
-.quote-sum.warn { border-color:rgba(255,159,10,.45); }
-.quote-sum.warn .qs-ic { background:rgba(255,159,10,.16); color:var(--orange); }
-.quote-sum.warn .qs-main small { color:var(--orange); }
-html.light .quote-sum .qs-ic { color:#2563eb; }
+.quote-strip { display:none; align-items:center; gap:7px; overflow-x:auto; padding:7px 12px 2px; scrollbar-width:none; -webkit-overflow-scrolling:touch; overscroll-behavior-x:contain; }
+.quote-strip.show { display:flex; }
+.quote-strip::-webkit-scrollbar { display:none; }
+/* 逐条引用卡横向滑动：圆标数字与原文高亮旁的编号一致，点卡定位到该条原文 */
+.qt-chip { flex:none; display:flex; align-items:center; gap:6px; max-width:240px; padding:5px 8px 5px 9px; border-radius:11px; background:var(--bg-card); border:1px solid rgba(59,130,246,.35); cursor:pointer; font-family:var(--font); user-select:none; -webkit-user-select:none; }
+.qt-chip:active { background:var(--bg-card-2); }
+.qt-chip .qi { flex:none; width:18px; height:18px; border-radius:50%; background:var(--accent); color:#fff; font-size:10px; font-weight:700; display:flex; align-items:center; justify-content:center; line-height:1; }
+.qt-chip .qx { font-size:11px; color:var(--text-2); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
+.qt-chip .nd { flex:none; width:6px; height:6px; border-radius:50%; background:var(--orange); }
+.qt-chip .rm { flex:none; border:none; background:none; color:var(--text-3); font-size:13px; line-height:1; padding:4px 2px; margin:-2px -3px -2px 0; cursor:pointer; min-width:20px; min-height:22px; font-family:var(--font); }
+.qt-chip .rm:active { color:var(--red); }
 /* 原文高亮 + 编号气泡（气泡数字由 data-n 生成，不写文本节点，避免打乱文本偏移） */
 mark.qhl { background:rgba(255,196,0,.22); color:inherit; border-radius:3px; padding:1px 0; box-shadow:inset 0 -1.5px 0 rgba(255,193,7,.5); box-decoration-break:clone; -webkit-box-decoration-break:clone; }
 .msg.user mark.qhl { background:rgba(255,255,255,.22); box-shadow:inset 0 -1.5px 0 rgba(255,255,255,.82); }
