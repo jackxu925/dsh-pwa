@@ -2177,30 +2177,60 @@ function parseQuotedMessage(text) {
   const body = lines.slice(i).join('\n').replace(/^\n+/, '')
   return { quotes, body }
 }
-/* 引用总览条（输入框上方）：只显示条数/原文总字数，点按定位第一条引用 */
+/* 引用条（输入框上方）：逐条引用卡横向滑动展示，圆标编号与原文里的数字气泡一一对应。
+ * - 点某张引用卡：定位到该条引用在原文里的高亮/编号位置（点哪条跳哪条，不再固定第一条）；
+ * - 要修改/打开注解：到定位后的原文位置点对应的数字气泡（气泡点按即打开该条注解面板）；
+ * - 卡片上的 ✕：直接移除这一条引用（其余引用自动重排编号）。 */
 function renderQuoteStrip() {
   const strip = $('#quote-strip')
   if (!strip) return
   const arr = S.current ? quotesOf(S.current) : []
   strip.classList.toggle('show', arr.length > 0)
   strip.textContent = ''
-  if (arr.length) {
-    const total = quoteChars(arr)
-    const notes = arr.filter(quoteHasNote).length
-    const sum = el('button', 'quote-sum')
-    sum.type = 'button'
-    sum.setAttribute('aria-label', '引用 ' + arr.length + ' 条，点按定位到原文')
-    const ic = el('span', 'qs-ic'); ic.innerHTML = ICONS.quote
-    const main = el('span', 'qs-main')
-    main.appendChild(el('b', null, '引用 ' + arr.length + '/' + MAX_QUOTES + ' 条'))
-    const small = el('small')
-    small.textContent = '原文 ' + fmtNum(total) + ' 字' + (notes ? ' · ' + notes + ' 条注解' : '')
-    if (total > QUOTE_WARN_CHARS) { sum.classList.add('warn'); small.textContent += ' · 较长' }
-    main.appendChild(small)
-    sum.append(ic, main, el('span', 'qs-go', '定位'))
-    sum.onclick = () => { vibrate(8); jumpToFirstQuote() }
-    strip.appendChild(sum)
+  // 横向滑动/惯性滚动期间抑制卡片与 ✕ 的误触 click（松手合成 click、惯性滚动中误碰）
+  if (!strip._hScrollBound) {
+    strip._hScrollBound = true
+    strip.addEventListener('scroll', () => { strip._lastHScrollAt = Date.now() }, { passive: true })
+    strip.addEventListener('touchstart', (e) => {
+      const t = e.touches && e.touches[0]
+      strip._downX = t ? t.clientX : 0
+      strip._hDragged = false
+    }, { passive: true })
+    strip.addEventListener('touchmove', (e) => {
+      const t = e.touches && e.touches[0]
+      if (t && Math.abs(t.clientX - (strip._downX || 0)) > 8) { strip._hDragged = true; strip._lastHScrollAt = Date.now() }
+    }, { passive: true })
   }
+  arr.forEach((q, i) => {
+    const chip = el('div', 'qt-chip')
+    chip.setAttribute('role', 'button')
+    chip.tabIndex = 0
+    const hasNote = quoteHasNote(q)
+    chip.setAttribute('aria-label', '引用 ' + (i + 1) + '（' + q.label + '）' + (hasNote ? '，有注解' : '') + '：点按定位到原文对应位置')
+    chip.title = hasNote ? ('注解：' + q.note.trim()) : String(q.text || '').slice(0, 120)
+    // 圆标写序号 i+1（纯装饰编号，不在气泡按钮内加文本节点影响正文偏移）
+    const ico = el('span', 'qi', String(i + 1))
+    const tx = el('span', 'qx', q.label + ' · ' + String(q.text || '').split('\n')[0])
+    chip.append(ico, tx)
+    if (hasNote) chip.appendChild(el('span', 'nd'))
+    const rm = el('button', 'rm', '✕')
+    rm.type = 'button'
+    rm.setAttribute('aria-label', '移除引用 ' + (i + 1))
+    rm.onclick = (e) => {
+      e.preventDefault(); e.stopPropagation()
+      if (strip._hDragged || Date.now() - (strip._lastHScrollAt || 0) < 200) return
+      vibrate(8)
+      arr.splice(i, 1)
+      renderQuoteStrip()
+    }
+    chip.appendChild(rm)
+    chip.onclick = () => {
+      if (strip._hDragged || Date.now() - (strip._lastHScrollAt || 0) < 200) return
+      vibrate(8)
+      jumpToQuote(q.id)
+    }
+    strip.appendChild(chip)
+  })
   syncSendButton()
   refreshQuoteMarks()
 }
@@ -2237,18 +2267,18 @@ function ensureQuoteContainersOpen(root, q) {
   }
 }
 
-/* 定位第一条引用（输入区总览条「定位」）：
+/* 定位指定引用（输入框上方点哪张引用卡就定位哪条）：
  * 1) 滚的是该引用自己的高亮片段/编号气泡，在 #chat-scroll 可视区内居中——不是整条几千像素消息的
  *    外框中心（长消息居中后片段还在屏幕外一两屏）。
  * 2) 先停 s.follow 跟随并 blur 掉还在弹键盘的输入框，瞬时 scrollTop 定位（不用 smooth：会被 80ms
  *    重建截断，或动画初期 gap<120 时 s.follow 仍为 true 被 scrollBottom 拉回底部），并在键盘收起/
  *    视口动画与重建窗口内补几帧按当前 DOM 重算的居中。
  * 3) 目标不在当前 DOM 时，先查 s.items / 向前翻页 / 补 gap 把它加载出来再定位。 */
-function jumpToFirstQuote() {
+function jumpToQuote(qid) {
   if (!S.current) return
   const sid = S.current
   const s = sess(sid)
-  const q = quotesOf(sid)[0]
+  const q = quotesOf(sid).find((item) => item.id === qid)
   if (!q) return
   const gen = ++quoteJumpGen
   s.follow = false
