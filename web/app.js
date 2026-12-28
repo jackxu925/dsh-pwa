@@ -2210,18 +2210,142 @@ function quoteRootOf(key) {
   if (!sc || !key) return null
   try { return sc.querySelector('[data-qk="' + CSS.escape(key) + '"]') } catch (e) { return null }
 }
+let quoteFlash = { qid: null, until: 0 }
+let quoteJumpGen = 0
+
+// 选区引用优先滚到它自己的第一个高亮片段；整条/工具引用滚到它自己的编号气泡。
+function quoteScrollTargetIn(root, q) {
+  const qid = String(q.id)
+  const mark = root.querySelector('mark.qhl[data-qid="' + qid + '"]')
+  const badge = root.querySelector('.qbdg[data-qid="' + qid + '"]')
+  if (q.anchor && q.anchor.kind === 'range') return mark || badge || root
+  return badge || mark || root
+}
+
+// 折叠的连续工具组 / 单工具卡会把选区高亮藏起来，定位前先把目标所在折叠层展开。
+function ensureQuoteContainersOpen(root, q) {
+  if (!root || !root.classList.contains('tool-card')) return
+  if (!q.anchor || q.anchor.kind !== 'range') return
+  const run = root.closest('.tool-run')
+  if (run && !run.classList.contains('open')) {
+    const h = run.querySelector('.tool-run-head')
+    if (h) h.click()
+  }
+  if (!root.classList.contains('open')) {
+    const h = root.querySelector('.tool-head')
+    if (h) h.click()
+  }
+}
+
+/* 定位第一条引用（输入区总览条「定位」）：
+ * 1) 滚的是该引用自己的高亮片段/编号气泡，在 #chat-scroll 可视区内居中——不是整条几千像素消息的
+ *    外框中心（长消息居中后片段还在屏幕外一两屏）。
+ * 2) 先停 s.follow 跟随并 blur 掉还在弹键盘的输入框，瞬时 scrollTop 定位（不用 smooth：会被 80ms
+ *    重建截断，或动画初期 gap<120 时 s.follow 仍为 true 被 scrollBottom 拉回底部），并在键盘收起/
+ *    视口动画与重建窗口内补几帧按当前 DOM 重算的居中。
+ * 3) 目标不在当前 DOM 时，先查 s.items / 向前翻页 / 补 gap 把它加载出来再定位。 */
 function jumpToFirstQuote() {
   if (!S.current) return
-  const q = quotesOf(S.current)[0]
-  const root = q && q.anchor && quoteRootOf(q.anchor.key)
-  if (!root) { toast('引用的消息不在当前窗口，向上滚动可加载', true); return }
-  root.scrollIntoView({ block: 'center', behavior: 'smooth' })
-  const badge = root.querySelector('.qbdg')
-  if (badge) {
-    badge.classList.remove('qbdg-flash')
-    void badge.offsetWidth
-    badge.classList.add('qbdg-flash')
+  const sid = S.current
+  const s = sess(sid)
+  const q = quotesOf(sid)[0]
+  if (!q) return
+  const gen = ++quoteJumpGen
+  s.follow = false
+  if (typeof activeEditable === 'function') {
+    const ed = activeEditable()
+    if (ed) { try { ed.blur() } catch (e) {} }
   }
+
+  const key = q.anchor && q.anchor.key
+  const probe = String(q.text || '').replace(/\s+/g, ' ').trim().slice(0, 28)
+  const matchItem = (it) => {
+    if (!it || it.kind === 'gap') return false
+    if (key) return quoteKeyOf(it) === key
+    if (!probe) return false
+    const kindOk = q.label === '用户' ? it.kind === 'user'
+      : q.label === '助手' ? it.kind === 'assistant'
+      : true
+    if (!kindOk) return false
+    const hay = String((it.kind === 'tool' ? toolQuoteText(it) : (it.text || '')) || '').replace(/\s+/g, ' ')
+    return hay.indexOf(probe) >= 0
+  }
+  const findRoot = () => {
+    const sc = chatScrollEl()
+    if (!sc) return null
+    if (key) { const n = quoteRootOf(key); if (n) return n }
+    const it = s.items.find(matchItem)
+    const k = it && quoteKeyOf(it)
+    if (k) { try { return sc.querySelector('[data-qk="' + CSS.escape(k) + '"]') } catch (e) {} }
+    return null
+  }
+  const flashNow = () => {
+    const root = findRoot()
+    if (!root) return
+    const qid = String(q.id)
+    root.querySelectorAll('mark.qhl[data-qid="' + qid + '"]').forEach((m) => m.classList.add('qhl-flash'))
+    root.querySelectorAll('.qbdg[data-qid="' + qid + '"]').forEach((b) => {
+      if (!b.classList.contains('qbdg-flash')) b.classList.add('qbdg-flash')
+    })
+  }
+  const positionNow = () => {
+    if (S.current !== sid || gen !== quoteJumpGen) return false
+    const sc = chatScrollEl()
+    const root = findRoot()
+    if (!sc || !root || sc.clientHeight <= 0) return false
+    if (!root.querySelector('.qbdg[data-qid="' + q.id + '"]')) applyQuoteMarks(root, quotesOf(sid))
+    ensureQuoteContainersOpen(root, q)
+    const target = quoteScrollTargetIn(root, q)
+    if (!target || !target.getClientRects().length) return false
+    const r = target.getBoundingClientRect()
+    const sr = sc.getBoundingClientRect()
+    const h = Math.min(r.height || 20, sc.clientHeight)
+    const maxTop = Math.max(0, sc.scrollHeight - sc.clientHeight)
+    const desired = Math.max(0, Math.min(maxTop, sc.scrollTop + (r.top - sr.top) - (sc.clientHeight - h) / 2))
+    sc._selfScrollAt = Date.now()
+    sc.scrollTop = desired
+    quoteFlash = { qid: q.id, until: Date.now() + 1800 }
+    flashNow()
+    updateJumpPill()
+    return true
+  }
+  const pinUntilSettled = () => {
+    if (!positionNow()) return false
+    for (const delay of [60, 160, 320, 560]) {
+      setTimeout(() => {
+        if (gen !== quoteJumpGen || S.current !== sid) return
+        const sc = chatScrollEl()
+        if (sc && (sc._touching || Date.now() - (sc._userScrollAt || 0) < 350)) return
+        positionNow()
+      }, delay)
+    }
+    return true
+  }
+
+  if (pinUntilSettled()) return
+
+  ;(async () => {
+    if (S.current !== sid || gen !== quoteJumpGen) return
+    if (s.items.some(matchItem)) {
+      renderChat(s)
+      if (pinUntilSettled()) return
+    }
+    let guard = 0
+    while (guard++ < 120 && !findRoot()) {
+      if (S.current !== sid || gen !== quoteJumpGen) return
+      if (s._loadingEarlier) { await new Promise((r) => setTimeout(r, 100)); continue }
+      const filling = s.items.find((it) => it && it.kind === 'gap' && it._filling)
+      if (filling) { await new Promise((r) => setTimeout(r, 100)); continue }
+      const gap = s.items.find((it) => it && it.kind === 'gap')
+      if (gap) { await fillGap(s, gap); continue }
+      if (!s.hasMore || s.oldestSeq == null) break
+      await loadEarlier(s, { maxMessages: 200, render: false }).catch(() => {})
+    }
+    if (S.current !== sid || gen !== quoteJumpGen) return
+    if (s.items.some(matchItem)) renderChat(s)
+    if (pinUntilSettled()) return
+    toast('引用的消息不在当前已加载历史里，向上滚动加载后再试', true)
+  })().catch(() => { toast('定位失败，请稍后重试', true) })
 }
 /* 给原文画高亮 + 编号气泡（聊天区每次重建后重新调用；mark/气泡都不影响 textContent 偏移） */
 function quoteBadge(i, q) {
@@ -2229,6 +2353,7 @@ function quoteBadge(i, q) {
   b.type = 'button'
   b.dataset.qid = String(q.id)
   b.dataset.n = String(i + 1)
+  if (quoteFlash.qid === q.id && Date.now() < quoteFlash.until) b.classList.add('qbdg-flash')
   b.setAttribute('aria-label', '引用 ' + (i + 1) + '：查看或修改这条引用的注解')
   b.onclick = (e) => {
     e.preventDefault(); e.stopPropagation(); vibrate(8)
@@ -2268,13 +2393,19 @@ function highlightQuoteRange(box, anchor, q, i, inlineBadge) {
     const a = Math.max(start, nStart)
     const b = Math.min(end, nEnd)
     if (a < b) {
-      const r = document.createRange()
-      r.setStart(node, a - nStart)
-      r.setEnd(node, b - nStart)
+      // 只切单个 Text 节点自身的边界再包 <mark>：不像 surroundContents 那样遇到已有
+      // <mark> 部分重叠或跨元素边界就抛 InvalidStateError 被吞掉、丢掉这一段高亮。
+      const localA = a - nStart
+      const localB = b - nStart
+      // 先在 localB 截断右尾，再从 localA 切出后半段：target 恰好是 [localA, localB)
+      if (localB < node.data.length) node.splitText(localB)
+      const piece = localA > 0 ? node.splitText(localA) : node
       const mark = document.createElement('mark')
       mark.className = 'qhl'
       mark.dataset.qid = String(q.id)
-      try { r.surroundContents(mark) } catch (e) { /* 边界落在元素节点时跳过该段 */ }
+      if (quoteFlash.qid === q.id && Date.now() < quoteFlash.until) mark.classList.add('qhl-flash')
+      if (piece.parentNode) piece.parentNode.replaceChild(mark, piece)
+      mark.appendChild(piece)
       if (mark.parentNode) {
         lastMark = mark
         if (b >= end && inlineBadge) { mark.after(quoteBadge(i, q)); inserted = true; lastMark = null }
@@ -2284,7 +2415,7 @@ function highlightQuoteRange(box, anchor, q, i, inlineBadge) {
     if (pos >= end) break
   }
   if (inlineBadge && !inserted) {
-    if (lastMark) lastMark.after(quoteBadge(i, q))
+    if (lastMark && lastMark.isConnected) lastMark.after(quoteBadge(i, q))
     else box.appendChild(quoteBadge(i, q))
   }
   return true
@@ -2340,6 +2471,7 @@ function clearQuoteMarks(sc) {
   })
   sc.querySelectorAll('.qbdg').forEach((b) => b.remove())
   sc.querySelectorAll('.q-quoted').forEach((n) => n.classList.remove('q-quoted'))
+  sc.normalize()   // 合并被切开的相邻文本节点，保持后续选区/偏移稳定
 }
 function refreshQuoteMarks() {
   const sc = chatScrollEl()
@@ -2419,27 +2551,36 @@ function blurQuoteNote() {
 }
 /* 选区 → 原文锚点：记录消息 key、可框选元素的序号、文本起止/精确文本。
    聊天区重建后按 key 找回消息，用文本偏移（对不上就按精确文本第 n 次出现）重画高亮。 */
+function textPointOffsetInBox(box, container, offset) {
+  try {
+    const r = document.createRange()
+    r.selectNodeContents(box)
+    r.setEnd(container, offset)
+    return r.cloneContents().textContent.length
+  } catch (e) { return null }
+}
 function rangeAnchorOf(box, range) {
   const root = box.closest('[data-qk]')
   if (!root || !root.dataset.qk) return null
   const boxes = Array.from(root.querySelectorAll('[data-selectable]'))
   const sel = Math.max(0, boxes.indexOf(box))
-  const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT)
-  let pos = 0, start = null, end = null, n
-  while ((n = walker.nextNode())) {
-    if (n === range.startContainer) start = pos + range.startOffset
-    if (n === range.endContainer) end = pos + range.endOffset
-    pos += n.data.length
-  }
+  const full = box.textContent
+  // 以「box 起点 → 选区边界」Range 片段的 textContent 长度计算偏移：容器是 Element
+  // （跨段/长按边界落在 <p> 等元素上）时同样精确，且始终对应 box.textContent 字符位。
+  let start = textPointOffsetInBox(box, range.startContainer, range.startOffset)
+  let end = textPointOffsetInBox(box, range.endContainer, range.endOffset)
   let exact = ''
-  if (start != null && end != null && end > start) exact = box.textContent.slice(start, end)
+  if (start != null && end != null && end > start && start >= 0 && end <= full.length) {
+    exact = full.slice(start, end)
+  }
   if (!exact) {
     exact = String(range)
-    const at = box.textContent.indexOf(exact)
+    if (!exact) return null
+    const at = full.indexOf(exact)
     if (at < 0) return null
     start = at; end = at + exact.length
   }
-  return { kind: 'range', key: root.dataset.qk, sel, start, end, exact, occurrence: countOccurrences(box.textContent.slice(0, start), exact) }
+  return { kind: 'range', key: root.dataset.qk, sel, start, end, exact, occurrence: countOccurrences(full.slice(0, start), exact) }
 }
 /* ================= 选区片段引用：框选文字 → 「引用」入口 =================
    在消息/工具内容里框选一段文字，出现「引用」入口；点它 = quoteNow(sid, label, 选中文本)，
