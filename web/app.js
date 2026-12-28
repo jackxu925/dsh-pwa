@@ -382,6 +382,12 @@ Diag.boot()
 /* 一元 RPC：POST /api/<ns>/<method>，payload 必须恰为 {args:{…}}（wire 名
  * _request / request / 或 commands 的扁平字段），method 必须与端点一致。 */
 async function rpc(endpoint, args, rpcId, timeoutMs) {
+  // Phone surface never consumes request/header audit events: ask the host to
+  // drop them from history pages so a weak Tailscale/mobile link does not carry
+  // hundreds of KB of invisible prompt/tool JSON per page.
+  if (endpoint === 'session/page' && args && args.request) {
+    args = { ...args, request: { ...args.request, omitRequestHeaders: true } }
+  }
   try {
     const r = await fetch('/api/' + endpoint, {
       method: 'POST',
@@ -435,6 +441,8 @@ const S = {
   rem: { loaded: false, at: 0, loading: false, items: [] },   // 提醒中心：schedule/catalog 的缓存（30s TTL，切 tab 即刷新）
   wsDrill: null,            // 「按工作区」视图下钻的工作区 id（null = 显示工作区列表）；'__other__' = 未分组
   listLoaded: false,        // 首次 session/list 是否已落地（空态分岔用）
+  listCursor: null,         // session/list 分页游标（null = 已到最后）
+  listLoadingMore: false,   // 列表底部“加载更早”请求进行中
   staleNotice: null,        // 断线期间失效的审批/提问计数（重连后挂条提示，可手动关掉）
   authExpired: false,       // rpc 401 → 顶部常驻横幅（PWA cookie 隔离时给出明确出路）
   glob: { q: '', seq: 0, timer: 0, poll: 0, polls: 0, loading: false, error: false, results: [], hasMore: false, building: false, indexed: 0, total: 0 },  // 全局搜索（本地消息索引 /api/pwa.search；旧宿主回退 session/search）
@@ -2696,6 +2704,7 @@ function renderList() {
       wrap.appendChild(g)
       for (const s of rest) wrap.appendChild(sessionCard(s))
     }
+    appendLoadMore(wrap)
     return
   }
   // 搜索是跨「标题/路径 + 消息内容」的一个结果面：先给会话命中，再把消息命中接在下面；
@@ -2734,6 +2743,7 @@ function renderList() {
       }
       wrap.appendChild(sessionCard(s, true))
     }
+    appendLoadMore(wrap)
     return
   }
   /* 按工作区视图：两级结构 ——
@@ -2770,11 +2780,13 @@ function renderList() {
       for (const s of pinned) wrap.appendChild(sessionCard(s))
     }
     for (const s of rest) wrap.appendChild(sessionCard(s))
+    appendLoadMore(wrap)
     setListTitle(drill.name)
     return
   }
   setListTitle(null)
   for (const entry of wsSorted) wrap.appendChild(wsRow(entry))
+  appendLoadMore(wrap)
 }
 /* ---- 全局搜索（消息内容）：PWA 本地字符索引（/api/pwa.search） ----
    宿主的 session/search 用 FTS5 unicode61，中文整段是一个 token（旺佳旺 搜不到
@@ -5200,35 +5212,63 @@ async function fetchLivePreview(s, asOf) {
   } catch (e) { /* 下一轮活动事件再试 */ }
   s._liveFetching = false
 }
-async function loadBase() {
+const LIST_PAGE_SIZE = 50
+const LIST_TIMEOUT_MS = 90000
+const LIST_CACHE_KEY = 'dshm-list-cache-v1'
+function readListCache() {
   try {
-    const list = await rpc('session/list', { _request: {} })
-    for (const item of list.items || []) {
-      const s = sess(item.sessionId)
-      s.subagent = item.origin === 'subagent'
-      if (item.parentSessionId) s.parentSessionId = item.parentSessionId  // 子代理 follow 需要父地址
-      const wasRunning = s.running
-      s.updatedAt = item.updatedAt || 0
-      s.asOfSeq = (item.projections && item.projections.asOfSeq) || 0
-      s.running = !!item.running
-      s.blank = !!item.blank
-      s.cwd = item.cwd || ''
-      s.agentPreset = item.agentPreset || null
-      s.agentAvailable = !!item.agentAvailable
-      // 子会话也吃投影：标题/运行状态给团队 member 行用，subagent 投影给模式兜底；
-      // 只是永远不进主列表（renderList 过滤 s.subagent）。
-      applyListValues(s, item.projections && item.projections.values)
-      if (s.subagent) continue
-      // 后台跑完了 / 上一条还是提问文本：补拉尾部把预览换成回答（会话正开着的不用，fold 会实时换）
-      if (S.current !== item.sessionId && !s.running && s.asOfSeq > 0 && (wasRunning || prevDirtyGet().has(item.sessionId))) refreshPreview(s, s.asOfSeq)
-      // 运行中：首屏先取一次本轮助手文字；后续由活动事件节流刷新
-      if (S.current !== item.sessionId && s.running && s.asOfSeq > 0 && s.turn != null && s.turnOpen) fetchLivePreview(s, s.asOfSeq)
-    }
-    linkChildModes()
+    const raw = localStorage.getItem(LIST_CACHE_KEY)
+    if (!raw) return null
+    const v = JSON.parse(raw)
+    return v && Array.isArray(v.items) && v.items.length ? v : null
+  } catch (e) { return null }
+}
+function saveListCache(items, nextCursor) {
+  try { localStorage.setItem(LIST_CACHE_KEY, JSON.stringify({ savedAt: Date.now(), items, nextCursor: nextCursor || null })) } catch (e) {}
+}
+function applyListItems(items, withPreviews) {
+  for (const item of items || []) {
+    const s = sess(item.sessionId)
+    s.subagent = item.origin === 'subagent'
+    if (item.parentSessionId) s.parentSessionId = item.parentSessionId  // 子代理 follow 需要父地址
+    const wasRunning = s.running
+    s.updatedAt = item.updatedAt || 0
+    s.asOfSeq = (item.projections && item.projections.asOfSeq) || 0
+    s.running = !!item.running
+    s.blank = !!item.blank
+    s.cwd = item.cwd || ''
+    s.agentPreset = item.agentPreset || null
+    s.agentAvailable = !!item.agentAvailable
+    // 子会话也吃投影：标题/运行状态给团队 member 行用，subagent 投影给模式兜底；
+    // 只是永远不进主列表（renderList 过滤 s.subagent）。
+    applyListValues(s, item.projections && item.projections.values)
+    if (s.subagent) continue
+    if (!withPreviews) continue
+    // 后台跑完了 / 上一条还是提问文本：补拉尾部把预览换成回答（会话正开着的不用，fold 会实时换）
+    if (S.current !== item.sessionId && !s.running && s.asOfSeq > 0 && (wasRunning || prevDirtyGet().has(item.sessionId))) refreshPreview(s, s.asOfSeq)
+    // 运行中：首屏先取一次本轮助手文字；后续由活动事件节流刷新
+    if (S.current !== item.sessionId && s.running && s.asOfSeq > 0 && s.turn != null && s.turnOpen) fetchLivePreview(s, s.asOfSeq)
+  }
+  linkChildModes()
+}
+async function loadBase() {
+  const cached = readListCache()
+  if (cached) {
+    applyListItems(cached.items, false)
+    S.listCursor = cached.nextCursor || null
+    S.listLoaded = true
+    renderList()
+  }
+  try {
+    // 手机只需要最近一页：完整 533 条列表约 1.7MB，弱网下 20s 必超时。
+    const list = await rpc('session/list', { _request: { limit: LIST_PAGE_SIZE } }, undefined, LIST_TIMEOUT_MS)
+    applyListItems(list.items, true)
+    S.listCursor = list.nextCursor || null
     // workspace/follow 已提供权威分组（含真实标题/顺序/归档）；仅在还没有时退回 cwd 推导
     if (!S.workspaces.length) deriveWorkspaces()
     seenBootstrap()   // 列表首次落地后：现有会话一次性全部记为已读（此后新完成的才标未读）
     S.listLoaded = true
+    saveListCache(list.items, S.listCursor)
     setConn('online', 'list_ok')
     renderList()
     scheduleRunningPreviews(900)
@@ -5239,9 +5279,41 @@ async function loadBase() {
       refreshChatChrome(cur)
     }
   } catch (e) {
-    setConn('offline', 'list_error', { msg: String((e && e.message) || e).slice(0, 160) })
-    toast('连接失败：' + e.message, true)
+    const msg = String((e && e.message) || e).slice(0, 160)
+    if (cached) {
+      const wsOpen = !!(S.es && S.es.mux && S.es.mux.readyState === 1)
+      setConn(wsOpen ? 'online' : 'offline', wsOpen ? 'list_cached' : 'list_error', { msg })
+      if (!wsOpen) toast('连接失败：' + msg, true)
+    } else {
+      setConn('offline', 'list_error', { msg })
+      toast('连接失败：' + msg, true)
+    }
   }
+}
+async function loadMoreSessions() {
+  if (!S.listCursor || S.listLoadingMore) return
+  S.listLoadingMore = true
+  renderList()
+  try {
+    const list = await rpc('session/list', { _request: { limit: LIST_PAGE_SIZE, cursor: S.listCursor } }, undefined, LIST_TIMEOUT_MS)
+    applyListItems(list.items, false)
+    S.listCursor = list.nextCursor || null
+    S.listLoaded = true
+    renderList()
+  } catch (e) {
+    toast('加载更多失败：' + ((e && e.message) || e), true)
+  } finally {
+    S.listLoadingMore = false
+    renderList()
+  }
+}
+function appendLoadMore(wrap) {
+  if (!S.listCursor) return
+  const b = el('button', 'load-more', S.listLoadingMore ? '加载中…' : '加载更早的会话')
+  b.type = 'button'
+  b.style.cssText = 'display:block;margin:22px auto 30px;padding:10px 18px;border-radius:10px;border:1px solid rgba(128,128,128,.35);background:transparent;color:inherit;font-size:13px'
+  b.onclick = () => loadMoreSessions()
+  wrap.appendChild(b)
 }
 /* 历史加载：打开（或重开）follow 流，等首帧 snapshot 折叠完成 */
 /* 打开子会话时补一次最新 list：parent 的 agentAvailable 可能是打开 parent 之前的旧快照，
@@ -5249,7 +5321,7 @@ async function loadBase() {
 async function refreshParentAvailability(s) {
   if (!s || !s.subagent || !s.parentSessionId) return
   try {
-    const list = await rpc('session/list', { _request: {} })
+    const list = await rpc('session/list', { _request: { limit: LIST_PAGE_SIZE } })
     for (const item of list.items || []) {
       const x = S.sessions.get(item.sessionId)
       if (x) x.agentAvailable = !!item.agentAvailable
@@ -5697,7 +5769,7 @@ const Mux = {
     this.open('control', 'session/control', {})
     this.open('events', '$events', {})
     this.open('workspace', 'workspace/follow', {})
-    if (this.followId) this.open('follow', 'session/follow', { request: { address: followAddress(this.followId), assistantStream: true } }, { sessionId: this.followId })
+    if (this.followId) this.open('follow', 'session/follow', { request: { address: followAddress(this.followId), assistantStream: true, omitRequestHeaders: true } }, { sessionId: this.followId })
   },
   /* 切换/重开 follow 流；force=true 时即使目标相同也重开（重取 snapshot） */
   setFollow(sessionId, force) {
@@ -5710,7 +5782,7 @@ const Mux = {
     }
     this.followId = sessionId
     if (!sessionId) return true
-    return !!this.open('follow', 'session/follow', { request: { address: followAddress(sessionId), assistantStream: true } }, { sessionId })
+    return !!this.open('follow', 'session/follow', { request: { address: followAddress(sessionId), assistantStream: true, omitRequestHeaders: true } }, { sessionId })
   },
   reconnect() {
     if (this.ws && this.ws.readyState <= 1) return
