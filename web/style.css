@@ -121,6 +121,11 @@ button, .session-card, .tool-head, .sheet-row, .tab, .pick-ws, .ask-opt, .chip, 
 
 /* ============ 会话列表 ============ */
 .scroll { flex:1; overflow-y:auto; overflow-x:hidden; -webkit-overflow-scrolling:touch; overscroll-behavior:contain; }
+/* 新会话页：上方选项区按内容高度占位、空间不够时才收缩滚动；输入区 dock 不随选项区滚动
+   （也不能放进会创建层叠上下文的滚动容器里，否则展开层的 z-index 会被遮罩压住） */
+#view-new > .scroll { flex: 0 1 auto; min-height: 0; }
+.new-dock { flex:none; display:flex; flex-direction:column; min-width:0; padding-bottom: env(safe-area-inset-bottom, 0px); }
+.new-dock:focus-within { padding-bottom: 0; }
 /* 列表/新会话页只允许纵向滚动：横向交给左滑操作，容器本身不再横向橡皮筋（修「列表歪歪扭扭」） */
 #list-scroll, #view-new .scroll { touch-action: pan-y; overscroll-behavior-x: none; }
 .search-wrap { padding: 10px 16px 4px; max-width: 780px; margin: 0 auto; width: 100%; }
