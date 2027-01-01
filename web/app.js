@@ -10253,6 +10253,12 @@ function buildShell() {
       <div class="ws-group" id="new-model-h"></div>
       <div id="new-model-row"></div>
       <div class="ws-group" id="new-input-h"></div>
+    </div>
+    <!-- 新会话输入区不放进 .scroll：iOS 的 -webkit-overflow-scrolling:touch 会把滚动容器变成
+         层叠/包含块，展开层若在其中会被提级到外面的遮罩压住（只剩毛玻璃），也拿不到整屏高度。
+         放在视图直属的 dock 里后，展开层与遮罩同属 #view-new 的层叠上下文，z-index 比较才成立；
+         标题留在上面可滚动区，矮屏/键盘弹起时输入卡与「开始会话」仍完整留在可视区。 -->
+    <div class="new-dock" id="new-dock">
       <div class="new-composer-wrap" id="new-composer-wrap">
         <div class="composer-head" id="new-composer-head">
           <button class="composer-collapse" id="new-editor-collapse" type="button" aria-label="收起输入框" aria-controls="new-composer-wrap">
