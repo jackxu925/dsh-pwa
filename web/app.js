@@ -589,16 +589,25 @@ function wsLabelOf(s) {
   if (ws) return ws.title || String(ws.path || '').split('/').filter(Boolean).pop() || ''
   return String(s.cwd || '').split('/').filter(Boolean).pop() || ''
 }
-/* 时间视图的日期分组：今天 / 昨天 / 近 7 天 / 更早（按本机时区） */
+/* 时间视图的日期分组：今天 / 昨天 / 近 7 天 / 更早（按本机时区）。
+   updatedAt 缺失/非法（control 投影或深链打开时建的占位会话、旧缓存项）统一按 0 处理：
+   排序落在末尾，分组归入「更早」——不能算「今天」，否则「更早」之后会再冒出一个「今天」。 */
+function listTs(ts) {
+  const n = Number(ts)
+  return Number.isFinite(n) && n > 0 ? n : 0
+}
 function listDayKey(ts) {
+  const t = listTs(ts)
+  if (!t) return 'older'
   const now = new Date()
   const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
-  if (!ts || ts >= start) return 'today'
-  if (ts >= start - 86400000) return 'yesterday'
-  if (ts >= start - 6 * 86400000) return 'week'
+  if (t >= start) return 'today'
+  if (t >= start - 86400000) return 'yesterday'
+  if (t >= start - 6 * 86400000) return 'week'
   return 'older'
 }
 const LIST_DAY_LABEL = { today: '今天', yesterday: '昨天', week: '近 7 天', older: '更早' }
+const LIST_DAY_ORDER = ['today', 'yesterday', 'week', 'older']
 /* Agent 临时 worktree 不进新会话首屏，也不在会话列表里显示成一串技术目录名 */
 const TEMP_WS_RE = /\/\.dsh\/state\/superagent\/work(?:\/|$)/
 /* 冷启动列表没有事件流：宿主已把 turnOutline 的 prompt/response 放进 session/list 投影。
@@ -3202,7 +3211,7 @@ function renderList() {
     .filter((s) => !s.subagent)
     .filter((s) => !S.archived.has(s.id))
     .filter((s) => !q || sessTitle(s).toLowerCase().includes(q) || (s.cwd || '').toLowerCase().includes(q))
-    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .sort((a, b) => listTs(b.updatedAt) - listTs(a.updatedAt))
   // 同步分段控件的选中态
   document.querySelectorAll('.seg-btn').forEach((b) => { const on = b.dataset.mode === S.listMode; b.classList.toggle('sel', on); b.setAttribute('aria-pressed', on ? 'true' : 'false') })
   // 清除键/范围摘要/分段控件都先同步，再走各分支——否则在“待办”或“自动化”页里
@@ -3261,14 +3270,18 @@ function renderList() {
       wrap.appendChild(pinGroup())
       for (const s of pinned) wrap.appendChild(sessionCard(s, true))
     }
-    let lastKey = ''
+    // 固定按「今天 → 昨天 → 近 7 天 → 更早」输出；同一 key 只出一个日期头。
+    const byDay = new Map()
     for (const s of rest) {
       const key = listDayKey(s.updatedAt)
-      if (key !== lastKey) {
-        lastKey = key
-        wrap.appendChild(el('div', 'list-day', LIST_DAY_LABEL[key]))
-      }
-      wrap.appendChild(sessionCard(s, true))
+      if (!byDay.has(key)) byDay.set(key, [])
+      byDay.get(key).push(s)
+    }
+    for (const key of LIST_DAY_ORDER) {
+      const items = byDay.get(key)
+      if (!items || !items.length) continue
+      wrap.appendChild(el('div', 'list-day', LIST_DAY_LABEL[key]))
+      for (const s of items) wrap.appendChild(sessionCard(s, true))
     }
     appendLoadMore(wrap)
     return
